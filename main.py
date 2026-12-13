@@ -68,10 +68,10 @@ load_local_env()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = (os.getenv("DB_PATH", "").strip() or os.path.join(BASE_DIR, "app.db"))
-BOT_TOKEN = os.getenv("BOT_TOKEN", "TOKENNI_BU_YERGA_QOYING")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8504759124:AAEKJR81ES-FcNKlwlZH_XNgR6nU__8hGhI")
 BASE_SITE_URL = os.getenv("BASE_SITE_URL", "http://localhost:5000")
-TG_CHANNEL_URL = os.getenv("TG_CHANNEL_URL", "https://t.me/your_channel")
-YOUTUBE_URL = os.getenv("YOUTUBE_URL", "https://youtube.com/@your_channel")
+TG_CHANNEL_URL = os.getenv("TG_CHANNEL_URL", "https://t.me/matematika_prime")
+YOUTUBE_URL = os.getenv("YOUTUBE_URL", "https://youtube.com/@matematika_prime")
 BOT_LINK = os.getenv("BOT_LINK", "https://t.me/your_bot")
 
 ADMIN_IDS = {
