@@ -9,12 +9,91 @@ Oqim:
 Foydalanuvchi mavjud sayt kabi tg_id + key bilan tanitiladi.
 """
 
-from flask import Blueprint, jsonify, make_response, redirect, render_template, request, url_for
+import os
+import traceback
+
+from flask import (
+    Blueprint,
+    Response,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    url_for,
+)
+from markupsafe import escape
+from werkzeug.exceptions import HTTPException
 
 import rasch_test as rt
 
-bp = Blueprint("rasch_web", __name__, url_prefix="/rasch")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Shablonlar `templates/` papkasida bo'lsa ham, rasch_web.py bilan bir papkada
+# (GitHub'ga papkasiz yuklangan bo'lsa) ham topiladi.
+bp = Blueprint("rasch_web", __name__, url_prefix="/rasch", template_folder=_HERE)
 _hooks: dict = {}
+VERSION = "rasch-miniapp-v3"
+
+
+@bp.route("/ping")
+def ping():
+    """Tashxis: brauzerda /rasch/ping ni oching. Maxfiy ma'lumot ko'rsatilmaydi."""
+    info: dict = {"version": VERSION, "base_dir": _HERE}
+    info["files"] = {
+        name: next((p for p in (os.path.join(_HERE, "templates", name), os.path.join(_HERE, name)) if os.path.exists(p)), None)
+        for name in ("rasch_code.html", "rasch_sheet.html")
+    }
+    info["css"] = next(
+        (p for p in (os.path.join(_HERE, "static", "rasch.css"), os.path.join(_HERE, "rasch.css")) if os.path.exists(p)),
+        None,
+    )
+    try:
+        with rt._db() as c:
+            info["tables"] = sorted(
+                r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'rt_%'").fetchall()
+            )
+            info["rasch_tests"] = c.execute("SELECT COUNT(*) FROM rt_tests").fetchone()[0]
+            info["users"] = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    except Exception as e:  # noqa: BLE001
+        info["db_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+    return jsonify(info)
+
+
+@bp.route("/rasch.css")
+def css():
+    """Uslub faylini `static/rasch.css` yoki rasch_web.py yonidan beradi."""
+    for path in (
+        os.path.join(_HERE, "static", "rasch.css"),
+        os.path.join(_HERE, "rasch.css"),
+    ):
+        if os.path.exists(path):
+            resp = send_file(path, mimetype="text/css")
+            resp.headers["Cache-Control"] = "public, max-age=300"
+            return resp
+    return Response("/* rasch.css topilmadi */", mimetype="text/css", status=404)
+
+
+@bp.errorhandler(Exception)
+def _on_error(e):
+    """Xatoni logga yozadi va mini ilovada sababini ko'rsatadi (tashxis uchun)."""
+    if isinstance(e, HTTPException):
+        return e
+    traceback.print_exc()
+    msg = f"{type(e).__name__}: {str(e)[:300]}"
+    if request.path.startswith("/rasch/api/"):
+        return jsonify(ok=False, error=msg), 500
+    html = (
+        '<!doctype html><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<body style="font-family:system-ui,sans-serif;padding:20px;line-height:1.5">'
+        f"<h2>⚠️ Rasch test: xatolik ({VERSION})</h2>"
+        "<p>Sahifani ochib bo'lmadi. Quyidagi matnni adminga yuboring:</p>"
+        f'<pre style="white-space:pre-wrap;background:#f3f4f6;padding:12px;border-radius:10px">{escape(msg)}</pre>'
+        "</body>"
+    )
+    return make_response(html, 500)
 
 
 def register(app, *, is_valid_user, upsert_user) -> None:
