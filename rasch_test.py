@@ -79,6 +79,15 @@ def _db():
         conn.close()
 
 
+def configure(*, db_conn, is_admin, get_user, admin_keyboard=None) -> None:
+    """Bog'liqliklarni o'rnatadi va jadvallarni yaratadi (veb va bot jarayonlari uchun)."""
+    _deps.update(db_conn=db_conn, is_admin=is_admin, get_user=get_user, admin_keyboard=admin_keyboard)
+    try:
+        init_tables()
+    except Exception as e:  # noqa: BLE001
+        print(f"[RASCH INIT ERROR] {e}")
+
+
 def init_tables() -> None:
     with _db() as c:
         c.executescript(
@@ -588,6 +597,73 @@ def _user_name(tg_id: int, fallback: str = "") -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Mini app (veb) uchun yordamchilar
+# --------------------------------------------------------------------------- #
+def sanitize_answers(raw) -> dict[str, str]:
+    """Brauzerdan kelgan javoblarni tozalaydi: faqat yaroqli band va qiymatlar qoladi."""
+    out: dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return out
+    for it in ITEMS:
+        v = raw.get(it)
+        if not isinstance(v, str):
+            continue
+        v = v.strip()
+        if not v:
+            continue
+        if item_kind(it) == "text":
+            if re.fullmatch(r"[0-9./,+\-−– ]{1,30}", v):
+                out[it] = v
+        else:
+            v = v.lower()
+            if v in item_options(it):
+                out[it] = v
+    return out
+
+
+def web_items() -> list[dict]:
+    return [{"id": it, "kind": item_kind(it), "opts": item_options(it)} for it in ITEMS]
+
+
+def result_dict(c, test, sub) -> dict:
+    ok = {
+        r["item"]: r["is_correct"]
+        for r in c.execute("SELECT item, is_correct FROM rt_answers WHERE submission_id = ?", (sub["id"],)).fetchall()
+    }
+    raw = sub["raw_score"]
+    n = c.execute("SELECT COUNT(*) FROM rt_submissions WHERE test_id = ?", (test["id"],)).fetchone()[0]
+    return {
+        "raw": raw,
+        "total": sub["total"],
+        "ball": ball_for(c, test["id"], raw),
+        "n": n,
+        "min_students": MIN_STUDENTS,
+        "sections": [{"name": name, "got": got, "total": tot} for name, got, tot in _section_scores(ok)],
+        "wrong": [it for it in ITEMS if not ok.get(it)],
+    }
+
+
+def save_draft_answers(c, test_id: int, tg_id: int, answers: dict) -> None:
+    d = _load_draft(c, test_id, tg_id) or {"cur": 0, "buf": "", "view": "q", "chat_id": None, "msg_id": None}
+    d["answers"] = answers
+    _save_draft(c, test_id, tg_id, d)
+
+
+def submit_answers(c, test, tg_id: int, answers: dict) -> dict:
+    """Mini app: javoblarni topshiradi. Qayta topshirilsa, mavjud natijani qaytaradi."""
+    sub = c.execute("SELECT * FROM rt_submissions WHERE test_id = ? AND telegram_id = ?", (test["id"], tg_id)).fetchone()
+    if sub is None:
+        try:
+            sub = _submit(c, test, tg_id, sanitize_answers(answers))
+        except sqlite3.IntegrityError:
+            c.rollback()
+            sub = c.execute(
+                "SELECT * FROM rt_submissions WHERE test_id = ? AND telegram_id = ?", (test["id"], tg_id)
+            ).fetchone()
+    return result_dict(c, test, sub)
+
+
+# --------------------------------------------------------------------------- #
 # Telegram handlerlar - talaba
 # --------------------------------------------------------------------------- #
 async def _safe_edit(bot, chat_id, msg_id, text, markup) -> bool:
@@ -968,7 +1044,7 @@ async def _admin_step(update, c, tg_id: int, mode: str, data: dict, text: str, c
             f"✅ Rasch test yaratildi: R-{data['name']}\n"
             f"Jami {N_ITEMS} ta band (1-32 A-D, 33-35 A-F, 36-45 a/b qism).\n\n"
             f"Test kodi: {code}\n"
-            f"Talabalar uchun: /rtest {code}\n"
+            f"Talabalar uchun: /start → «🎯 Rasch test» tugmasi → mini ilovada kodni kiriting: {code}\n"
             f"Natijalar: admin paneldagi «🎯 Rasch natijalari» tugmasi"
         )
         await _back_to_admin_panel(update, context)
@@ -1140,8 +1216,7 @@ async def cmd_rresults(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 # --------------------------------------------------------------------------- #
 def register(application, *, db_conn, is_admin, get_user, admin_keyboard=None) -> None:
     """Handlerlarni mavjud Application ga qo'shadi (asosiy handlerlardan keyin chaqiring)."""
-    _deps.update(db_conn=db_conn, is_admin=is_admin, get_user=get_user, admin_keyboard=admin_keyboard)
-    init_tables()
+    configure(db_conn=db_conn, is_admin=is_admin, get_user=get_user, admin_keyboard=admin_keyboard)
     application.add_handler(CommandHandler("rtest", cmd_rtest))
     application.add_handler(CommandHandler("rcancel", cmd_rcancel))
     application.add_handler(CommandHandler("rcreate", cmd_rcreate))

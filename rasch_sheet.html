@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <title>{{ title }}</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='logos/asosiy.png') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='rasch.css') }}" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body class="rt-body">
+  <div id="app"></div>
+
+  <script>
+  (function () {
+    "use strict";
+    var CFG = {{ cfg|tojson }};
+    var tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {
+      try { tg.ready(); tg.expand(); } catch (e) {}
+      try { if (tg.disableVerticalSwipes) tg.disableVerticalSwipes(); } catch (e) {}
+    }
+
+    var ITEMS = CFG.items;
+    var BY_ID = {};
+    ITEMS.forEach(function (it) { BY_ID[it.id] = it; });
+    var TABS = [
+      { name: "1–32", ids: ITEMS.filter(function (i) { return i.kind === "mc4"; }).map(function (i) { return i.id; }) },
+      { name: "33–35", ids: ITEMS.filter(function (i) { return i.kind === "mc6"; }).map(function (i) { return i.id; }) },
+      { name: "36–45", ids: ITEMS.filter(function (i) { return i.kind === "text"; }).map(function (i) { return i.id; }) }
+    ];
+    var TEXT_IDS = TABS[2].ids;
+    var MAX_LEN = 14;
+
+    var answers = {};
+    Object.keys(CFG.answers || {}).forEach(function (k) { answers[k] = CFG.answers[k]; });
+    var tab = 0, kpId = null, dirty = false, saveTimer = null, submitting = false;
+
+    function $(sel, root) { return (root || document).querySelector(sel); }
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+      });
+    }
+    function itemTitle(id) {
+      return /^\d+$/.test(id) ? id + "-savol" : id.slice(0, -1) + "-savol, " + id.slice(-1) + ") qism";
+    }
+    function answered() { return ITEMS.filter(function (i) { return answers[i.id]; }).length; }
+    function haptic(kind) { try { tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred(kind || "light"); } catch (e) {} }
+
+    /* ------------------------------------------------------------ build */
+    function build() {
+      $("#app").innerHTML =
+        '<header class="top">' +
+          '<div class="top-row"><div class="ttl">' + esc(CFG.title) + '</div><div class="cnt" id="cnt"></div></div>' +
+          '<div class="bar"><i id="barfill"></i></div>' +
+          '<nav class="tabs" id="tabs"></nav>' +
+        '</header>' +
+        '<main class="body" id="body"></main>' +
+        '<footer class="foot"><span class="save" id="saveState"></span>' +
+          '<button class="btn-main" id="finish" type="button">🏁 Yakunlash</button></footer>' +
+        '<div class="kp" id="kp" hidden></div>' +
+        '<div class="modal" id="modal" hidden></div>';
+
+      $("#tabs").addEventListener("click", function (e) {
+        var b = e.target.closest(".tab");
+        if (!b) return;
+        closeKp();
+        tab = parseInt(b.getAttribute("data-t"), 10);
+        renderTabs();
+        renderBody();
+        window.scrollTo(0, 0);
+      });
+      $("#body").addEventListener("click", onBodyClick);
+      $("#kp").addEventListener("click", onKpClick);
+      $("#finish").addEventListener("click", askFinish);
+      renderTabs();
+      renderBody();
+      refresh();
+    }
+
+    function renderTabs() {
+      $("#tabs").innerHTML = TABS.map(function (t, i) {
+        var done = t.ids.filter(function (id) { return answers[id]; }).length;
+        return '<button type="button" class="tab' + (i === tab ? " on" : "") + '" data-t="' + i + '">' +
+          t.name + "<small>" + done + "/" + t.ids.length + "</small></button>";
+      }).join("");
+    }
+
+    function renderBody() {
+      var b = $("#body");
+      if (tab < 2) {
+        b.innerHTML = TABS[tab].ids.map(function (id) {
+          var it = BY_ID[id];
+          return '<div class="row' + (answers[id] ? " done" : "") + '" data-row="' + id + '">' +
+            '<span class="num">' + id + "</span>" +
+            '<div class="opts" style="--n:' + it.opts.length + '">' +
+            it.opts.split("").map(function (ch) {
+              return '<button type="button" class="opt' + (answers[id] === ch ? " on" : "") +
+                '" data-id="' + id + '" data-v="' + ch + '">' + ch.toUpperCase() + "</button>";
+            }).join("") + "</div></div>";
+        }).join("");
+      } else {
+        var html = "";
+        for (var n = 36; n <= 45; n++) {
+          html += '<div class="wcard"><span class="num">' + n + "</span>" +
+            ["a", "b"].map(function (p) {
+              var id = n + p, v = answers[id] || "";
+              return '<div class="fl"><span>' + p + ')</span><button type="button" class="fld' +
+                (v ? " has" : "") + (kpId === id ? " act" : "") + '" data-f="' + id + '">' + esc(v) + "</button></div>";
+            }).join("") + "</div>";
+        }
+        b.innerHTML = html;
+      }
+    }
+
+    function refresh() {
+      var a = answered();
+      $("#cnt").textContent = a + "/" + ITEMS.length;
+      $("#barfill").style.width = (100 * a / ITEMS.length) + "%";
+      renderTabs();
+    }
+
+    /* ------------------------------------------------------------ tanlash */
+    function onBodyClick(e) {
+      var opt = e.target.closest(".opt");
+      if (opt) {
+        var id = opt.getAttribute("data-id"), v = opt.getAttribute("data-v");
+        if (answers[id] === v) { delete answers[id]; } else { answers[id] = v; }
+        var row = opt.closest(".row");
+        row.classList.toggle("done", !!answers[id]);
+        row.querySelectorAll(".opt").forEach(function (o) {
+          o.classList.toggle("on", answers[id] === o.getAttribute("data-v"));
+        });
+        haptic("light");
+        refresh();
+        scheduleSave();
+        return;
+      }
+      var f = e.target.closest(".fld");
+      if (f) { openKp(f.getAttribute("data-f")); }
+    }
+
+    /* ------------------------------------------------------------ klaviatura */
+    function openKp(id) {
+      kpId = id;
+      document.body.classList.add("kp-open");
+      renderKp();
+      document.querySelectorAll(".fld").forEach(function (el) {
+        el.classList.toggle("act", el.getAttribute("data-f") === id);
+      });
+      var el = document.querySelector('[data-f="' + id + '"]');
+      if (el) { setTimeout(function () { el.scrollIntoView({ block: "center", behavior: "smooth" }); }, 60); }
+    }
+    function closeKp() {
+      kpId = null;
+      document.body.classList.remove("kp-open");
+      var kp = $("#kp");
+      if (kp) { kp.hidden = true; kp.innerHTML = ""; }
+      document.querySelectorAll(".fld.act").forEach(function (el) { el.classList.remove("act"); });
+    }
+    function renderKp() {
+      var kp = $("#kp");
+      kp.hidden = false;
+      var keys = [
+        ["7", "7"], ["8", "8"], ["9", "9"], ["⌫", "bs", "fn"],
+        ["4", "4"], ["5", "5"], ["6", "6"], ["/", "/", "fn"],
+        ["1", "1"], ["2", "2"], ["3", "3"], ["−", "-", "fn"],
+        ["0", "0"], [".", ".", "fn"], ["C", "clr", "fn"], ["Keyingi ▶", "next", "go"]
+      ];
+      kp.innerHTML =
+        '<div class="kp-head"><div class="kp-title">' + esc(itemTitle(kpId)) + '</div>' +
+        '<div class="kp-val" id="kpVal">' + esc(answers[kpId] || "") + '</div>' +
+        '<button type="button" class="kp-x" data-k="close">Yopish</button></div>' +
+        '<div class="kp-grid">' + keys.map(function (k) {
+          return '<button type="button" class="k ' + (k[2] || "") + '" data-k="' + k[1] + '">' + k[0] + "</button>";
+        }).join("") + "</div>";
+    }
+    function onKpClick(e) {
+      var b = e.target.closest("[data-k]");
+      if (!b || !kpId) return;
+      var k = b.getAttribute("data-k");
+      var cur = answers[kpId] || "";
+      if (k === "close") { closeKp(); return; }
+      if (k === "next") {
+        var i = TEXT_IDS.indexOf(kpId);
+        if (i >= 0 && i < TEXT_IDS.length - 1) { openKp(TEXT_IDS[i + 1]); } else { closeKp(); }
+        haptic("light");
+        return;
+      }
+      if (k === "bs") { cur = cur.slice(0, -1); }
+      else if (k === "clr") { cur = ""; }
+      else if (cur.length < MAX_LEN) { cur += k; }
+      if (cur) { answers[kpId] = cur; } else { delete answers[kpId]; }
+      var el = document.querySelector('[data-f="' + kpId + '"]');
+      if (el) { el.textContent = cur; el.classList.toggle("has", !!cur); }
+      $("#kpVal").textContent = cur;
+      haptic("light");
+      refresh();
+      scheduleSave();
+    }
+
+    /* ------------------------------------------------------------ saqlash */
+    function payload() { return { tg_id: CFG.tg_id, key: CFG.key, tc: CFG.tc, answers: answers }; }
+    function setSave(t) { var s = $("#saveState"); if (s) s.textContent = t; }
+    function scheduleSave() {
+      dirty = true;
+      setSave("Saqlanmoqda…");
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(function () { doSave(false); }, 600);
+    }
+    function doSave(keepalive) {
+      if (!dirty || submitting) return Promise.resolve();
+      dirty = false;
+      return fetch(CFG.saveUrl, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload()), keepalive: !!keepalive
+      }).then(function (r) {
+        if (!r.ok) throw new Error("save");
+        setSave("Saqlandi ✓");
+      }).catch(function () {
+        dirty = true;
+        setSave("⚠️ Saqlanmadi, qayta urinaman…");
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(function () { doSave(false); }, 3000);
+      });
+    }
+    document.addEventListener("visibilitychange", function () { if (document.hidden) doSave(true); });
+    window.addEventListener("pagehide", function () { doSave(true); });
+
+    /* ------------------------------------------------------------ yakunlash */
+    function showModal(html) { var m = $("#modal"); m.innerHTML = '<div class="modal-card">' + html + "</div>"; m.hidden = false; }
+    function hideModal() { var m = $("#modal"); m.hidden = true; m.innerHTML = ""; }
+
+    function askFinish() {
+      closeKp();
+      var left = ITEMS.length - answered();
+      showModal(
+        "<h3>🏁 Testni yakunlaysizmi?</h3>" +
+        "<p>" + (left
+          ? "<b>" + left + " ta</b> bandga javob berilmagan. Ular noto'g'ri hisoblanadi."
+          : "Barcha bandlarga javob berilgan. ✅") +
+        " Yakunlagandan keyin javoblarni o'zgartirib bo'lmaydi.</p>" +
+        '<div class="modal-actions"><button type="button" class="btn-soft" id="mBack">Qaytish</button>' +
+        '<button type="button" class="btn-main" id="mOk">Yakunlash</button></div>'
+      );
+      $("#mBack").addEventListener("click", hideModal);
+      $("#mOk").addEventListener("click", doSubmit);
+    }
+
+    function doSubmit() {
+      if (submitting) return;
+      submitting = true;
+      clearTimeout(saveTimer);
+      var ok = $("#mOk");
+      ok.disabled = true; ok.textContent = "Yuborilmoqda…";
+      fetch(CFG.submitUrl, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload())
+      }).then(function (r) { return r.json().then(function (j) { return { r: r, j: j }; }); })
+        .then(function (x) {
+          if (!x.j.ok) throw new Error(x.j.error || "Xatolik");
+          hideModal();
+          showResult(x.j.result);
+        })
+        .catch(function (err) {
+          submitting = false;
+          showModal("<h3>⚠️ Yuborilmadi</h3><p>" + esc(err.message || "Aloqa xatosi") +
+            ". Internetni tekshirib, qayta urinib ko'ring. Javoblaringiz saqlangan.</p>" +
+            '<button type="button" class="btn-main" id="mRetry">Qayta urinish</button>');
+          $("#mRetry").addEventListener("click", function () { hideModal(); askFinish(); });
+        });
+    }
+
+    /* ------------------------------------------------------------ natija */
+    function showResult(res) {
+      try { tg && tg.disableClosingConfirmation && tg.disableClosingConfirmation(); } catch (e) {}
+      document.body.classList.remove("kp-open");
+      var hero;
+      if (res.ball !== null && res.ball !== undefined) {
+        hero = '<div class="hero"><div class="lbl">🎯 Rasch ball</div><div class="big">' + res.ball +
+               '</div><div class="sub">/ 100</div></div>';
+      } else {
+        hero = '<div class="hero pending"><div class="lbl">🎯 Rasch ball</div><div class="big">Hali hisoblanmadi</div></div>';
+      }
+      var secs = res.sections.map(function (s) {
+        return '<div class="sec-row"><div class="l"><span>' + esc(s.name) + "</span><b>" + s.got + "/" + s.total +
+          '</b></div><div class="meter"><i style="width:' + (100 * s.got / s.total) + '%"></i></div></div>';
+      }).join("");
+      var wrong = res.wrong.length
+        ? '<div class="panel"><b>❌ Noto\'g\'ri yoki javobsiz</b><div class="chips">' +
+          res.wrong.map(function (w) { return '<span class="chip">' + esc(w) + "</span>"; }).join("") + "</div></div>"
+        : '<div class="panel"><b>🎉 Hammasi to\'g\'ri!</b></div>';
+      var note = (res.ball === null || res.ball === undefined)
+        ? '<p class="note">Rasch ball savollar qiyinligi aniqlangach hisoblanadi: kamida ' + res.min_students +
+          " ta ishtirokchi kerak (hozir " + res.n + " ta). Keyinroq mini ilovani qayta ochib, test kodini kiritsangiz, ballingizni ko'rasiz.</p>"
+        : "";
+      $("#app").innerHTML =
+        '<div class="res">' +
+        '<div class="who" style="text-align:center">' + esc(CFG.title) + " — natijangiz</div>" + hero +
+        '<div class="panel"><div class="stat"><span>📊 To\'g\'ri javoblar</span><b>' + res.raw + "/" + res.total + "</b></div>" + secs + "</div>" +
+        wrong + note +
+        '<button type="button" class="btn-main" id="closeBtn">Yopish</button></div>';
+      $("#closeBtn").addEventListener("click", function () {
+        if (tg && tg.close) { tg.close(); } else { window.location.href = CFG.homeUrl; }
+      });
+      window.scrollTo(0, 0);
+    }
+
+    /* ------------------------------------------------------------ start */
+    if (CFG.result) {
+      showResult(CFG.result);
+    } else {
+      try { tg && tg.enableClosingConfirmation && tg.enableClosingConfirmation(); } catch (e) {}
+      build();
+    }
+  })();
+  </script>
+</body>
+</html>

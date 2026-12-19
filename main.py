@@ -20,6 +20,7 @@ from telegram import (
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
     Update,
+    WebAppInfo,
 )
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -33,6 +34,7 @@ from telegram.ext import (
 )
 
 import rasch_test
+import rasch_web
 
 try:
     from openpyxl import Workbook
@@ -1055,6 +1057,36 @@ async def _send_access_button_or_text(message, text: str, site_link: str) -> Non
     await message.reply_text(f"{text}\nKirish havolasi: {site_link}")
 
 
+async def _send_rasch_miniapp(message, telegram_id: int) -> None:
+    """Rasch test mini ilovasini (Telegram Web App) ochadigan tugmani yuboradi."""
+    user = get_user_by_telegram_id(telegram_id)
+    if not user:
+        await message.reply_text("Avval /start orqali ro'yxatdan o'ting.", reply_markup=ReplyKeyboardRemove())
+        return
+
+    link = build_site_link(
+        telegram_id, user["access_key"], user["first_name"], user["last_name"], user["region"]
+    ).replace(f"{BASE_SITE_URL}/?", f"{BASE_SITE_URL}/rasch/?", 1)
+    text = "🎯 Rasch test mini ilovasini oching. Ichida test kodini kiritasiz va javoblar varaqasini to'ldirasiz."
+
+    if link.startswith("https://") and is_button_safe_url(link):
+        # Telegram Web App faqat https manzillarni ochadi.
+        await message.reply_text(
+            text,
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🎯 Rasch testni ochish", web_app=WebAppInfo(url=link))]]
+            ),
+        )
+        return
+    if is_button_safe_url(link):
+        await message.reply_text(
+            text + "\n(BASE_SITE_URL https bo'lmagani uchun oddiy havola sifatida ochiladi.)",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎯 Rasch testni ochish", url=link)]]),
+        )
+        return
+    await message.reply_text(f"{text}\nHavola: {link}")
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
     rasch_test.clear_pending(update.effective_user.id)
@@ -1138,7 +1170,7 @@ async def test_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 async def start_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     text = (update.message.text or "").strip().lower()
     if "rasch" in text:
-        await rasch_test.ask_code(update)
+        await _send_rasch_miniapp(update.message, update.effective_user.id)
         return ConversationHandler.END
     if "yarat" in text:
         await update.message.reply_text(
@@ -1689,6 +1721,16 @@ def run_bot() -> None:
     application.run_polling()
 
 
+# Rasch test: jadvallar va mini ilova marshrutlari (gunicorn web:app ham shuni oladi).
+rasch_test.configure(
+    db_conn=db_conn,
+    is_admin=is_admin,
+    get_user=get_user_by_telegram_id,
+    admin_keyboard=admin_keyboard,
+)
+rasch_web.register(app, is_valid_user=is_valid_user, upsert_user=upsert_user_with_access_key)
+
+
 if __name__ == "__main__":
     init_db()
 
@@ -1696,3 +1738,56 @@ if __name__ == "__main__":
     flask_thread.start()
 
     run_bot()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
