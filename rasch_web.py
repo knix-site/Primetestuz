@@ -9,6 +9,7 @@ Oqim:
 Foydalanuvchi mavjud sayt kabi tg_id + key bilan tanitiladi.
 """
 
+import json
 import os
 import traceback
 
@@ -34,7 +35,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 # (GitHub'ga papkasiz yuklangan bo'lsa) ham topiladi.
 bp = Blueprint("rasch_web", __name__, url_prefix="/rasch", template_folder=_HERE)
 _hooks: dict = {}
-VERSION = "rasch-miniapp-v3"
+VERSION = "rasch-miniapp-v4"
 
 
 @bp.route("/ping")
@@ -43,7 +44,7 @@ def ping():
     info: dict = {"version": VERSION, "base_dir": _HERE}
     info["files"] = {
         name: next((p for p in (os.path.join(_HERE, "templates", name), os.path.join(_HERE, name)) if os.path.exists(p)), None)
-        for name in ("rasch_code.html", "rasch_sheet.html")
+        for name in ("rasch_code.html", "rasch_sheet.html", "rasch_keypad.html", "rasch_admin.html", "rasch_admin_new.html")
     }
     info["css"] = next(
         (p for p in (os.path.join(_HERE, "static", "rasch.css"), os.path.join(_HERE, "rasch.css")) if os.path.exists(p)),
@@ -96,8 +97,8 @@ def _on_error(e):
     return make_response(html, 500)
 
 
-def register(app, *, is_valid_user, upsert_user) -> None:
-    _hooks.update(is_valid_user=is_valid_user, upsert_user=upsert_user)
+def register(app, *, is_valid_user, upsert_user, bot_token: str = "") -> None:
+    _hooks.update(is_valid_user=is_valid_user, upsert_user=upsert_user, bot_token=bot_token)
     app.register_blueprint(bp)
 
 
@@ -244,3 +245,222 @@ def api_submit(tid: int):
             return jsonify(ok=False, error="Test topilmadi."), 404
         result = rt.submit_answers(c, test, tg_id, data.get("answers"))
     return jsonify(ok=True, result=result)
+
+
+# --------------------------------------------------------------------------- #
+# Admin: test yaratish / tahrirlash / natijalar
+# --------------------------------------------------------------------------- #
+def _admin(tg_id, key, fn="", ln="", rg=""):
+    user = _user(tg_id, key, fn, ln, rg)
+    if not user or not rt._deps["is_admin"](tg_id):
+        return None
+    return user
+
+
+def _denied_page(msg="Bu sahifa faqat adminlar uchun."):
+    return _no_cache(
+        make_response(render_template("rasch_code.html", user=None, tg_id="", key="", code="", error=msg))
+    )
+
+
+def _admin_args():
+    return (
+        request.args.get("tg_id", type=int),
+        request.args.get("key", default="", type=str),
+        request.args.get("fn", default="", type=str).strip(),
+        request.args.get("ln", default="", type=str).strip(),
+        request.args.get("rg", default="", type=str).strip(),
+    )
+
+
+@bp.route("/admin")
+def admin_home():
+    tg_id, key, fn, ln, rg = _admin_args()
+    user = _admin(tg_id, key, fn, ln, rg)
+    if not user:
+        return _denied_page()
+    with rt._db() as c:
+        tests = rt.list_tests(c)
+    cfg = {
+        "tg_id": tg_id,
+        "key": key,
+        "tests": tests,
+        "min_students": rt.MIN_STUDENTS,
+        "newUrl": url_for("rasch_web.admin_new", tg_id=tg_id, key=key),
+        "api": {
+            "delete": url_for("rasch_web.api_admin_delete", tid=0),
+            "calibrate": url_for("rasch_web.api_admin_calibrate", tid=0),
+            "excel": url_for("rasch_web.api_admin_excel", tid=0),
+        },
+    }
+    for t in tests:
+        t["editUrl"] = url_for("rasch_web.admin_new", tg_id=tg_id, key=key, tid=t["id"])
+        t["downloadUrl"] = url_for("rasch_web.admin_download", tid=t["id"], tg_id=tg_id, key=key)
+    return _no_cache(make_response(render_template("rasch_admin.html", cfg=cfg)))
+
+
+@bp.route("/admin/new")
+def admin_new():
+    tg_id, key, fn, ln, rg = _admin_args()
+    user = _admin(tg_id, key, fn, ln, rg)
+    if not user:
+        return _denied_page()
+    tid = request.args.get("tid", type=int)
+    name, mc, written = "", {}, {}
+    if tid:
+        with rt._db() as c:
+            t = c.execute("SELECT * FROM rt_tests WHERE id = ?", (tid,)).fetchone()
+        if not t:
+            return redirect(url_for("rasch_web.admin_home", tg_id=tg_id, key=key))
+        keys = json.loads(t["keys_json"])
+        name = t["title"][2:] if t["title"].startswith("R-") else t["title"]
+        for it in rt.ITEMS:
+            (written if rt.item_kind(it) == "text" else mc)[it] = keys.get(it, "")
+    cfg = {
+        "tg_id": tg_id,
+        "key": key,
+        "tid": tid,
+        "name": name,
+        "mc": mc,
+        "written": written,
+        "items": rt.web_items(),
+        "saveUrl": url_for("rasch_web.api_admin_save"),
+        "previewUrl": url_for("rasch_web.api_admin_preview"),
+        "listUrl": url_for("rasch_web.admin_home", tg_id=tg_id, key=key),
+        "newUrl": url_for("rasch_web.admin_new", tg_id=tg_id, key=key),
+    }
+    return _no_cache(make_response(render_template("rasch_admin_new.html", cfg=cfg)))
+
+
+def _admin_json():
+    data = request.get_json(silent=True) or {}
+    try:
+        tg_id = int(data.get("tg_id"))
+    except (TypeError, ValueError):
+        return None, data, (jsonify(ok=False, error="Noto'g'ri so'rov."), 400)
+    if not _admin(tg_id, str(data.get("key") or "")):
+        return None, data, (jsonify(ok=False, error="Admin huquqi yo'q. Mini ilovani botdan qayta oching."), 403)
+    return tg_id, data, None
+
+
+@bp.route("/api/admin/preview", methods=["POST"])
+def api_admin_preview():
+    tg_id, data, err = _admin_json()
+    if err:
+        return err
+    texts = data.get("texts")
+    out = {}
+    if isinstance(texts, dict):
+        for k, v in list(texts.items())[:60]:
+            out[str(k)] = rt.preview_key(str(v))
+    return jsonify(ok=True, results=out)
+
+
+@bp.route("/api/admin/save", methods=["POST"])
+def api_admin_save():
+    tg_id, data, err = _admin_json()
+    if err:
+        return err
+    keys, msg = rt.validate_keys(data.get("mc"), data.get("written"))
+    if keys is None:
+        return jsonify(ok=False, error=msg), 400
+    tid = data.get("tid")
+    with rt._db() as c:
+        if tid:
+            t = c.execute("SELECT * FROM rt_tests WHERE id = ?", (int(tid),)).fetchone()
+            if not t:
+                return jsonify(ok=False, error="Test topilmadi."), 404
+            changed = rt.update_test_keys(c, t["id"], keys)
+            return jsonify(ok=True, id=t["id"], title=t["title"], code=t["access_code"], updated=True, regraded=changed)
+        t, msg = rt.create_test(c, str(data.get("name") or ""), keys)
+        if t is None:
+            return jsonify(ok=False, error=msg), 400
+        return jsonify(ok=True, id=t["id"], title=t["title"], code=t["access_code"], updated=False, regraded=0)
+
+
+def _admin_test(tid: int, c):
+    return c.execute("SELECT * FROM rt_tests WHERE id = ?", (tid,)).fetchone()
+
+
+@bp.route("/api/admin/<int:tid>/delete", methods=["POST"])
+def api_admin_delete(tid: int):
+    tg_id, data, err = _admin_json()
+    if err:
+        return err
+    with rt._db() as c:
+        t = _admin_test(tid, c)
+        if not t:
+            return jsonify(ok=False, error="Test topilmadi."), 404
+        rt.delete_test(c, tid)
+    return jsonify(ok=True)
+
+
+@bp.route("/api/admin/<int:tid>/calibrate", methods=["POST"])
+def api_admin_calibrate(tid: int):
+    tg_id, data, err = _admin_json()
+    if err:
+        return err
+    with rt._db() as c:
+        t = _admin_test(tid, c)
+        if not t:
+            return jsonify(ok=False, error="Test topilmadi."), 404
+        info = rt.calibrate(c, tid, min_students=10)
+    if not info:
+        return jsonify(ok=False, error="Kalibrlash uchun kamida 10 ta topshiruv kerak."), 400
+    return jsonify(ok=True, n=info["n"], warn=info["n"] < rt.MIN_STUDENTS)
+
+
+@bp.route("/api/admin/<int:tid>/excel", methods=["POST"])
+def api_admin_excel(tid: int):
+    """Excel faylni adminning Telegram chatiga yuboradi (mini ilovada yuklab olishdan ishonchliroq)."""
+    tg_id, data, err = _admin_json()
+    if err:
+        return err
+    token = _hooks.get("bot_token")
+    if not token or token == "TOKENNI_BU_YERGA_QOYING":
+        return jsonify(ok=False, error="BOT_TOKEN sozlanmagan."), 500
+    with rt._db() as c:
+        t = _admin_test(tid, c)
+        if not t:
+            return jsonify(ok=False, error="Test topilmadi."), 404
+        stream, name, n, has_rasch = rt.build_results_workbook(c, t)
+    if stream is None:
+        return jsonify(ok=False, error=name), 400
+
+    import asyncio
+
+    from telegram import Bot, InputFile
+
+    async def _send():
+        await Bot(token=token).send_document(
+            chat_id=tg_id,
+            document=InputFile(stream, filename=name),
+            caption=f"📊 {t['title']}: {n} ta ishtirokchi" + ("" if has_rasch else "\nRasch ball hali hisoblanmadi."),
+        )
+
+    try:
+        asyncio.run(_send())
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        return jsonify(ok=False, error=f"Telegramga yuborib bo'lmadi ({type(e).__name__}). «Yuklab olish» tugmasidan foydalaning."), 502
+    return jsonify(ok=True)
+
+
+@bp.route("/admin/<int:tid>/results.xlsx")
+def admin_download(tid: int):
+    tg_id, key, fn, ln, rg = _admin_args()
+    if not _admin(tg_id, key, fn, ln, rg):
+        return _denied_page()
+    with rt._db() as c:
+        t = _admin_test(tid, c)
+        if not t:
+            return redirect(url_for("rasch_web.admin_home", tg_id=tg_id, key=key))
+        stream, name, n, has_rasch = rt.build_results_workbook(c, t)
+    if stream is None:
+        return _denied_page(name)
+    return send_file(
+        stream,
+        as_attachment=True,
+        download_name=name,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )

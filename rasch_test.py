@@ -203,25 +203,211 @@ def item_title(item: str) -> str:
     return f"{item[:-1]}-savol, {item[-1]}) qism"
 
 
-_NUM = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
-_FRAC = re.compile(r"^[+-]?\d+/\d+$")
+# --- Matematik ifodalar: kasr, ildiz, daraja, pi, ko'p javob (xavfsiz parser, eval yo'q) ---
+_ANSWER_RE = re.compile(r"[0-9A-Za-z.,/+\-−–—×÷·*^√π()\[\];∞²³<>≤≥=| ]{1,40}")
+_SYMBOLS = (
+    ("−", "-"), ("–", "-"), ("—", "-"), ("×", "*"), ("·", "*"), ("÷", "/"),
+    ("²", "^2"), ("³", "^3"), (",", "."), (" ", ""),
+)
 
 
-def _norm(s: str) -> str:
-    return (
-        (s or "").strip().lower().replace(",", ".").replace("−", "-").replace("–", "-").replace(" ", "")
-    )
+def _prep(s: str) -> str:
+    s = (s or "").strip().lower()
+    for a, b in _SYMBOLS:
+        s = s.replace(a, b)
+    return s
 
 
-def _to_frac(s: str):
-    if _NUM.match(s):
-        return Fraction(s)
-    if _FRAC.match(s):
-        n, d = s.split("/")
-        if int(d) == 0:
+def _tokenize(s: str):
+    s = _prep(s)
+    toks = []
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch.isdigit() or ch == ".":
+            j = i
+            while j < len(s) and (s[j].isdigit() or s[j] == "."):
+                j += 1
+            num = s[i:j]
+            if num.count(".") > 1 or num == ".":
+                return None
+            if num.endswith("."):
+                num = num[:-1]
+            toks.append(("n", Fraction(num)))
+            i = j
+        elif ch in "+-*/^()":
+            toks.append((ch, None))
+            i += 1
+        elif ch == "π" or s.startswith("pi", i):
+            toks.append(("pi", None))
+            i += 1 if ch == "π" else 2
+        elif ch == "√" or s.startswith("sqrt", i):
+            toks.append(("sqrt", None))
+            i += 1 if ch == "√" else 4
+        else:
             return None
-        return Fraction(int(n), int(d))
-    return None
+    return toks
+
+
+def _sqrt(v):
+    if v < 0:
+        raise ValueError("sqrt of negative")
+    if isinstance(v, Fraction):
+        rn, rd = math.isqrt(v.numerator), math.isqrt(v.denominator)
+        if rn * rn == v.numerator and rd * rd == v.denominator:
+            return Fraction(rn, rd)
+    return math.sqrt(float(v))
+
+
+def _pow(a, b):
+    if isinstance(a, Fraction) and isinstance(b, Fraction) and b.denominator == 1:
+        n = b.numerator
+        if abs(n) > 64 or abs(a.numerator).bit_length() * abs(n) > 4000:
+            raise ValueError("too big")
+        if a == 0 and n < 0:
+            raise ZeroDivisionError
+        return a ** n
+    if isinstance(b, Fraction) and b == Fraction(1, 2):
+        return _sqrt(a)
+    fa, fb = float(a), float(b)
+    if fa < 0 and fb != int(fb):
+        raise ValueError("complex")
+    r = math.pow(fa, fb)
+    if math.isnan(r) or math.isinf(r):
+        raise ValueError("overflow")
+    return r
+
+
+class _Parser:
+    def __init__(self, toks):
+        self.t, self.i = toks, 0
+
+    def peek(self):
+        return self.t[self.i][0] if self.i < len(self.t) else None
+
+    def eat(self):
+        tok = self.t[self.i]
+        self.i += 1
+        return tok
+
+    def expr(self):
+        v = self.term()
+        while self.peek() in ("+", "-"):
+            op = self.eat()[0]
+            r = self.term()
+            v = v + r if op == "+" else v - r
+        return v
+
+    def term(self):
+        v = self.unary()
+        while True:
+            p = self.peek()
+            if p in ("*", "/"):
+                op = self.eat()[0]
+                r = self.unary()
+                if op == "/":
+                    if r == 0:
+                        raise ZeroDivisionError
+                    v = v / r
+                else:
+                    v = v * r
+            elif p in ("n", "pi", "sqrt", "("):  # yashirin ko'paytirish: 2√2, 3π, 2(x)
+                v = v * self.power()
+            else:
+                return v
+
+    def unary(self):
+        p = self.peek()
+        if p == "-":
+            self.eat()
+            return -self.unary()
+        if p == "+":
+            self.eat()
+            return self.unary()
+        return self.power()
+
+    def power(self):
+        base = self.atom()
+        if self.peek() == "^":
+            self.eat()
+            return _pow(base, self.unary())
+        return base
+
+    def atom(self):
+        p = self.peek()
+        if p is None:
+            raise ValueError("unexpected end")
+        if p == "n":
+            return self.eat()[1]
+        if p == "pi":
+            self.eat()
+            return math.pi
+        if p == "sqrt":
+            self.eat()
+            return _sqrt(self.atom())
+        if p == "(":
+            self.eat()
+            v = self.expr()
+            if self.peek() != ")":
+                raise ValueError("missing )")
+            self.eat()
+            return v
+        raise ValueError("bad token")
+
+
+def parse_math(s: str):
+    """Ifodani qiymatga aylantiradi: Fraction (aniq) yoki float. Bo'lmasa None."""
+    if not s or len(s) > 60:
+        return None
+    toks = _tokenize(s)
+    if not toks:
+        return None
+    try:
+        p = _Parser(toks)
+        v = p.expr()
+        if p.i != len(toks):
+            return None
+        if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+            return None
+        return v
+    except (ValueError, ZeroDivisionError, OverflowError, IndexError, RecursionError):
+        return None
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, Fraction) and isinstance(b, Fraction):
+        return a == b
+    try:
+        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-12)
+    except OverflowError:
+        return False
+
+
+def _text_norm(s: str) -> str:
+    return _prep(s)
+
+
+def _split_list(s: str) -> list[str]:
+    return [p for p in (s or "").split(";") if p.strip()]
+
+
+def _match_one(answer: str, key: str) -> bool:
+    ap, kp = _split_list(answer), _split_list(key)
+    if not ap or not kp or len(ap) != len(kp):
+        return False
+    va = [parse_math(x) for x in ap]
+    vk = [parse_math(x) for x in kp]
+    if all(v is not None for v in va + vk):
+        remaining = list(vk)
+        for v in va:
+            for j, w in enumerate(remaining):
+                if _same(v, w):
+                    remaining.pop(j)
+                    break
+            else:
+                return False
+        return True
+    return sorted(_text_norm(x) for x in ap) == sorted(_text_norm(x) for x in kp)
 
 
 def is_correct(item: str, answer: str | None, key: str) -> bool:
@@ -229,16 +415,38 @@ def is_correct(item: str, answer: str | None, key: str) -> bool:
         return False
     if item_kind(item) != "text":
         return answer.strip().lower() == key.strip().lower()
-    a = _norm(answer)
-    for alt in str(key).split("|"):
-        k = _norm(alt)
-        fa, fk = _to_frac(a), _to_frac(k)
-        if fa is not None and fk is not None:
-            if fa == fk:
-                return True
-        elif a == k:
-            return True
-    return False
+    return any(_match_one(answer, alt) for alt in str(key).split("|") if alt.strip())
+
+
+def format_value(v) -> str:
+    if isinstance(v, Fraction):
+        if v.denominator == 1:
+            return str(v.numerator)
+        return f"{v.numerator}/{v.denominator} = {float(v):.8g}"
+    return f"≈ {v:.8g}"
+
+
+def preview_key(text: str) -> dict:
+    """Admin uchun: kiritilgan to'g'ri javob qanday qiymatga aylanishini ko'rsatadi."""
+    text = (text or "").strip()
+    if not text:
+        return {"ok": False, "text": ""}
+    if not _ANSWER_RE.fullmatch(text):
+        return {"ok": False, "text": "Ruxsat etilmagan belgi bor"}
+    alts, all_ok = [], True
+    for alt in text.split("|"):
+        parts = []
+        for part in _split_list(alt):
+            v = parse_math(part)
+            if v is None:
+                all_ok = False
+                parts.append("?")
+            else:
+                parts.append(format_value(v))
+        alts.append("; ".join(parts) if parts else "?")
+    if not all_ok:
+        return {"ok": False, "text": "Hisoblab bo'lmadi, matn sifatida solishtiriladi"}
+    return {"ok": True, "text": "→ " + "  yoki  ".join(alts)}
 
 
 # --------------------------------------------------------------------------- #
@@ -612,7 +820,7 @@ def sanitize_answers(raw) -> dict[str, str]:
         if not v:
             continue
         if item_kind(it) == "text":
-            if re.fullmatch(r"[0-9./,+\-−– ]{1,30}", v):
+            if _ANSWER_RE.fullmatch(v):
                 out[it] = v
         else:
             v = v.lower()
@@ -1090,11 +1298,7 @@ async def cmd_rdelete(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not t:
             await update.message.reply_text("Test topilmadi.")
             return
-        tid = t["id"]
-        c.execute("DELETE FROM rt_answers WHERE submission_id IN (SELECT id FROM rt_submissions WHERE test_id = ?)", (tid,))
-        for tbl in ("rt_submissions", "rt_drafts", "rt_items"):
-            c.execute(f"DELETE FROM {tbl} WHERE test_id = ?", (tid,))
-        c.execute("DELETE FROM rt_tests WHERE id = ?", (tid,))
+        delete_test(c, t["id"])
     await update.message.reply_text(f"{t['title']} o'chirildi.")
 
 
@@ -1130,18 +1334,17 @@ async def cmd_rcalib(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text("\n".join(lines))
 
 
-async def _send_results(update: Update, c, t, arg: str) -> None:
+def build_results_workbook(c, t):
+    """Natijalar Excel fayli. (BytesIO, fayl_nomi, ishtirokchilar_soni, rasch_bor) yoki (None, xabar, 0, False)."""
     if Workbook is None:
-        await update.effective_message.reply_text("openpyxl o'rnatilmagan.")
-        return
+        return None, "openpyxl o'rnatilmagan.", 0, False
     subs = c.execute(
         "SELECT s.id, s.telegram_id, s.raw_score, s.submitted_at, u.first_name, u.last_name, u.region "
         "FROM rt_submissions s LEFT JOIN users u ON u.telegram_id = s.telegram_id WHERE s.test_id = ?",
         (t["id"],),
     ).fetchall()
     if not subs:
-        await update.effective_message.reply_text(f"{t['title']} uchun hali natija yo'q.")
-        return
+        return None, f"{t['title']} uchun hali natija yo'q.", 0, False
     table = score_table(c, t["id"])
     ok_by_sub: dict[int, dict[str, int]] = {}
     for r in c.execute(
@@ -1188,12 +1391,18 @@ async def _send_results(update: Update, c, t, arg: str) -> None:
     stream = io.BytesIO()
     wb.save(stream)
     stream.seek(0)
+    return stream, f"{t['title']}-natijalar.xlsx", n, table is not None
+
+
+async def _send_results(update: Update, c, t, arg: str) -> None:
+    stream, name, n, has_rasch = build_results_workbook(c, t)
+    if stream is None:
+        await update.effective_message.reply_text(name)
+        return
     cap = f"📊 {t['title']}: {n} ta ishtirokchi"
-    if table is None:
+    if not has_rasch:
         cap += f"\nRasch ball hali hisoblanmadi (kamida {MIN_STUDENTS} ta ishtirokchi kerak yoki /rcalib {arg})."
-    await update.effective_message.reply_document(
-        document=InputFile(stream, filename=f"{t['title']}-natijalar.xlsx"), caption=cap
-    )
+    await update.effective_message.reply_document(document=InputFile(stream, filename=name), caption=cap)
 
 
 async def cmd_rresults(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1209,6 +1418,97 @@ async def cmd_rresults(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await update.message.reply_text("Test topilmadi.")
             return
         await _send_results(update, c, t, context.args[0])
+
+
+# --------------------------------------------------------------------------- #
+# Admin (veb) uchun yordamchilar
+# --------------------------------------------------------------------------- #
+NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,20}")
+
+
+def validate_keys(mc, written):
+    """Veb formadan kelgan kalitlarni tekshiradi -> (keys, xato)."""
+    if not isinstance(mc, dict) or not isinstance(written, dict):
+        return None, "Noto'g'ri ma'lumot."
+    keys: dict[str, str] = {}
+    missing: list[str] = []
+    for it in ITEMS:
+        if item_kind(it) == "text":
+            v = str(written.get(it, "")).strip()
+            if not v:
+                missing.append(it)
+            elif not _ANSWER_RE.fullmatch(v):
+                return None, f"{it}: javobda ruxsat etilmagan belgi bor yoki juda uzun (40 belgigacha)."
+            else:
+                keys[it] = v
+        else:
+            v = str(mc.get(it, "")).strip().lower()
+            if v not in item_options(it):
+                missing.append(it)
+            else:
+                keys[it] = v
+    if missing:
+        shown = ", ".join(missing[:15]) + (" …" if len(missing) > 15 else "")
+        return None, f"{len(missing)} ta kalit kiritilmagan: {shown}"
+    return keys, ""
+
+
+def create_test(c, name: str, keys: dict):
+    name = (name or "").strip()
+    if not NAME_RE.fullmatch(name):
+        return None, "Test nomi faqat harf, raqam, - yoki _ dan iborat bo'lsin (20 tagacha)."
+    if c.execute("SELECT 1 FROM rt_tests WHERE title = ?", (f"R-{name}",)).fetchone():
+        return None, f"R-{name} nomli test allaqachon mavjud."
+    code = _gen_code(c)
+    c.execute(
+        "INSERT INTO rt_tests (title, access_code, keys_json, created_at) VALUES (?, ?, ?, ?)",
+        (f"R-{name}", code, json.dumps(keys), _now()),
+    )
+    return c.execute("SELECT * FROM rt_tests WHERE access_code = ?", (code,)).fetchone(), ""
+
+
+def regrade_test(c, test_id: int) -> int:
+    """Kalitlar o'zgargach, topshirilgan javoblarni qaytadan tekshiradi. O'zgargan natijalar sonini qaytaradi."""
+    t = c.execute("SELECT keys_json FROM rt_tests WHERE id = ?", (test_id,)).fetchone()
+    keys = json.loads(t["keys_json"])
+    changed = 0
+    for sub in c.execute("SELECT id, raw_score FROM rt_submissions WHERE test_id = ?", (test_id,)).fetchall():
+        raw = 0
+        for a in c.execute("SELECT item, answer, is_correct FROM rt_answers WHERE submission_id = ?", (sub["id"],)).fetchall():
+            ok = int(is_correct(a["item"], a["answer"], keys.get(a["item"], "")))
+            raw += ok
+            if ok != a["is_correct"]:
+                c.execute(
+                    "UPDATE rt_answers SET is_correct = ? WHERE submission_id = ? AND item = ?",
+                    (ok, sub["id"], a["item"]),
+                )
+        if raw != sub["raw_score"]:
+            changed += 1
+            c.execute("UPDATE rt_submissions SET raw_score = ? WHERE id = ?", (raw, sub["id"]))
+    c.execute("DELETE FROM rt_items WHERE test_id = ?", (test_id,))  # qayta kalibrlanadi
+    return changed
+
+
+def update_test_keys(c, test_id: int, keys: dict) -> int:
+    c.execute("UPDATE rt_tests SET keys_json = ? WHERE id = ?", (json.dumps(keys), test_id))
+    return regrade_test(c, test_id)
+
+
+def delete_test(c, test_id: int) -> None:
+    c.execute("DELETE FROM rt_answers WHERE submission_id IN (SELECT id FROM rt_submissions WHERE test_id = ?)", (test_id,))
+    for tbl in ("rt_submissions", "rt_drafts", "rt_items"):
+        c.execute(f"DELETE FROM {tbl} WHERE test_id = ?", (test_id,))
+    c.execute("DELETE FROM rt_tests WHERE id = ?", (test_id,))
+
+
+def list_tests(c) -> list[dict]:
+    rows = c.execute(
+        "SELECT t.id, t.title, t.access_code, t.created_at, "
+        "(SELECT COUNT(*) FROM rt_submissions s WHERE s.test_id = t.id) AS n, "
+        "(SELECT COUNT(*) FROM rt_items i WHERE i.test_id = t.id) AS cal "
+        "FROM rt_tests t ORDER BY t.id DESC"
+    ).fetchall()
+    return [dict(r) | {"calibrated": r["cal"] > 0} for r in rows]
 
 
 # --------------------------------------------------------------------------- #

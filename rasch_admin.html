@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Rasch testlar</title>
+  <link rel="stylesheet" href="{{ url_for('rasch_web.css') }}" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body class="rt-body">
+  <main class="res" id="app"></main>
+  <div class="modal" id="modal" hidden></div>
+
+  <script>
+  (function () {
+    "use strict";
+    var CFG = {{ cfg|tojson }};
+    var tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+
+    function $(s) { return document.querySelector(s); }
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+      });
+    }
+    function toast(t) {
+      var el = document.createElement("div"); el.className = "toast"; el.textContent = t;
+      document.body.appendChild(el); setTimeout(function () { el.remove(); }, 2600);
+    }
+    function api(url, id) { return url.replace("/0/", "/" + id + "/"); }
+    function post(url, id) {
+      return fetch(api(url, id), { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tg_id: CFG.tg_id, key: CFG.key }) })
+        .then(function (r) { return r.json(); });
+    }
+    function showModal(html) { var m = $("#modal"); m.innerHTML = '<div class="modal-card">' + html + "</div>"; m.hidden = false; }
+    function hideModal() { var m = $("#modal"); m.hidden = true; m.innerHTML = ""; }
+    function copy(text) {
+      function done() { toast("Nusxalandi: " + text); }
+      function fallback() {
+        var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+        try { document.execCommand("copy"); done(); } catch (e) { toast("Kod: " + text); }
+        ta.remove();
+      }
+      try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done, fallback); return; } } catch (e) {}
+      fallback();
+    }
+    function byId(id) { return CFG.tests.filter(function (t) { return String(t.id) === String(id); })[0]; }
+
+    function render() {
+      var tests = CFG.tests;
+      $("#app").innerHTML =
+        '<h2 style="margin:0">🎯 Rasch testlar</h2>' +
+        '<a class="btn-main" style="text-align:center;text-decoration:none;display:block" href="' + CFG.newUrl + '">➕ Yangi test yaratish</a>' +
+        (tests.length ? tests.map(card).join("") : '<div class="empty">Hali Rasch test yo\'q.<br>Yuqoridagi tugma bilan birinchisini yarating.</div>');
+    }
+
+    function card(t) {
+      var status = t.n >= CFG.min_students || t.calibrated
+        ? '<span class="pill ok">Rasch ball: faol</span>'
+        : '<span class="pill">Rasch: ' + t.n + "/" + CFG.min_students + "</span>";
+      return '<section class="tcard" data-id="' + t.id + '">' +
+        '<div class="t-top"><div class="t-name">' + esc(t.title) + "</div>" + status + "</div>" +
+        '<div class="codebox"><span>Kod</span><b>' + esc(t.access_code) + '</b><button type="button" class="btn-mini" data-a="copy">Nusxalash</button></div>' +
+        '<div class="stat"><span>Topshirganlar</span><b>' + t.n + "</b></div>" +
+        '<div class="acts">' +
+          '<button type="button" data-a="excel">📤 Excel (botga)</button>' +
+          '<a href="' + esc(t.downloadUrl) + '" data-a="dl">⬇️ Yuklab olish</a>' +
+          '<a href="' + esc(t.editUrl) + '">✏️ Kalitlar</a>' +
+          '<button type="button" data-a="calib">🔄 Rasch qayta</button>' +
+          '<button type="button" class="danger" data-a="del">🗑 O\'chirish</button>' +
+        "</div></section>";
+    }
+
+    document.addEventListener("click", function (e) {
+      var a = e.target.closest("[data-a]"); if (!a) return;
+      var sec = a.closest(".tcard"), t = sec && byId(sec.getAttribute("data-id")), act = a.getAttribute("data-a");
+      if (act === "copy") { copy(t.access_code); return; }
+      if (act === "dl") {
+        e.preventDefault();
+        var url = location.origin + t.downloadUrl;
+        if (tg && tg.openLink) { tg.openLink(url); } else { window.open(url, "_blank"); }
+        return;
+      }
+      if (act === "excel") {
+        a.disabled = true; var old = a.textContent; a.textContent = "Yuborilmoqda…";
+        post(CFG.api.excel, t.id).then(function (j) {
+          toast(j.ok ? "✅ Excel botga yuborildi, chatni tekshiring" : "⚠️ " + (j.error || "Xatolik"));
+        }).catch(function () { toast("⚠️ Aloqa xatosi"); })
+          .then(function () { a.disabled = false; a.textContent = old; });
+        return;
+      }
+      if (act === "calib") {
+        a.disabled = true;
+        post(CFG.api.calibrate, t.id).then(function (j) {
+          if (j.ok) { t.calibrated = true; toast("✅ Qayta hisoblandi (" + j.n + " ta ishtirokchi)" + (j.warn ? ". Ishtirokchilar kam, natija taxminiy" : "")); render(); }
+          else { toast("⚠️ " + (j.error || "Xatolik")); }
+        }).catch(function () { toast("⚠️ Aloqa xatosi"); }).then(function () { a.disabled = false; });
+        return;
+      }
+      if (act === "del") {
+        showModal("<h3>🗑 " + esc(t.title) + " o'chirilsinmi?</h3><p>Test, barcha javoblar va natijalar (" + t.n + " ta topshiruv) butunlay o'chadi. Buni qaytarib bo'lmaydi.</p>" +
+          '<div class="modal-actions"><button type="button" class="btn-soft" id="mb">Bekor</button><button type="button" class="btn-main" id="mo" style="background:var(--red)">O\'chirish</button></div>');
+        $("#mb").addEventListener("click", hideModal);
+        $("#mo").addEventListener("click", function () {
+          $("#mo").disabled = true;
+          post(CFG.api.delete, t.id).then(function (j) {
+            hideModal();
+            if (j.ok) { CFG.tests = CFG.tests.filter(function (x) { return x.id !== t.id; }); render(); toast("O'chirildi"); }
+            else { toast("⚠️ " + (j.error || "Xatolik")); }
+          }).catch(function () { hideModal(); toast("⚠️ Aloqa xatosi"); });
+        });
+      }
+    });
+
+    render();
+  })();
+  </script>
+</body>
+</html>

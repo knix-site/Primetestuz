@@ -1057,8 +1057,8 @@ async def _send_access_button_or_text(message, text: str, site_link: str) -> Non
     await message.reply_text(f"{text}\nKirish havolasi: {site_link}")
 
 
-async def _send_rasch_miniapp(message, telegram_id: int) -> None:
-    """Rasch test mini ilovasini (Telegram Web App) ochadigan tugmani yuboradi."""
+async def _send_rasch_webapp(message, telegram_id: int, path: str, text: str, label: str) -> None:
+    """Saytdagi Rasch sahifasini Telegram mini ilovasi (Web App) sifatida ochadigan tugmani yuboradi."""
     user = get_user_by_telegram_id(telegram_id)
     if not user:
         await message.reply_text("Avval /start orqali ro'yxatdan o'ting.", reply_markup=ReplyKeyboardRemove())
@@ -1066,25 +1066,32 @@ async def _send_rasch_miniapp(message, telegram_id: int) -> None:
 
     link = build_site_link(
         telegram_id, user["access_key"], user["first_name"], user["last_name"], user["region"]
-    ).replace(f"{BASE_SITE_URL}/?", f"{BASE_SITE_URL}/rasch/?", 1)
-    text = "🎯 Rasch test mini ilovasini oching. Ichida test kodini kiritasiz va javoblar varaqasini to'ldirasiz."
+    ).replace(f"{BASE_SITE_URL}/?", f"{BASE_SITE_URL}{path}?", 1)
 
     if link.startswith("https://") and is_button_safe_url(link):
         # Telegram Web App faqat https manzillarni ochadi.
         await message.reply_text(
             text,
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🎯 Rasch testni ochish", web_app=WebAppInfo(url=link))]]
-            ),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(label, web_app=WebAppInfo(url=link))]]),
         )
         return
     if is_button_safe_url(link):
         await message.reply_text(
             text + "\n(BASE_SITE_URL https bo'lmagani uchun oddiy havola sifatida ochiladi.)",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎯 Rasch testni ochish", url=link)]]),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(label, url=link)]]),
         )
         return
     await message.reply_text(f"{text}\nHavola: {link}")
+
+
+async def _send_rasch_miniapp(message, telegram_id: int) -> None:
+    await _send_rasch_webapp(
+        message,
+        telegram_id,
+        "/rasch/",
+        "🎯 Rasch test mini ilovasini oching. Ichida test kodini kiritasiz va javoblar varaqasini to'ldirasiz.",
+        "🎯 Rasch testni ochish",
+    )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1275,7 +1282,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 def admin_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["🧪 Test yaratish", "🖼 Rasmli test yaratish"], ["📊 Natijalarni olish", "🗑 Test o'chirish"], ["🎯 Rasch test yaratish", "🎯 Rasch natijalari"], ["❌ Admin paneldan chiqish"]],
+        [["🧪 Test yaratish", "🖼 Rasmli test yaratish"], ["📊 Natijalarni olish", "🗑 Test o'chirish"], ["🎯 Rasch test yaratish", "🎯 Rasch testlarim"], ["❌ Admin paneldan chiqish"]],
         resize_keyboard=True,
     )
 
@@ -1320,12 +1327,24 @@ async def admin_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         return ADMIN_TEST_NUMBER
 
     if text in {"🎯 rasch test yaratish", "rasch test yaratish"}:
-        await rasch_test.admin_begin_create(update, context)
-        return ConversationHandler.END
+        await _send_rasch_webapp(
+            update.message,
+            update.effective_user.id,
+            "/rasch/admin/new",
+            "🎯 Rasch test yaratish: kalitlarni mini ilovada kiriting (matematik klaviatura bilan).",
+            "➕ Test yaratish",
+        )
+        return ADMIN_ACTION
 
-    if text in {"🎯 rasch natijalari", "rasch natijalari"}:
-        await rasch_test.admin_begin_results(update, context)
-        return ConversationHandler.END
+    if text in {"🎯 rasch testlarim", "🎯 rasch natijalari", "rasch testlarim", "rasch natijalari"}:
+        await _send_rasch_webapp(
+            update.message,
+            update.effective_user.id,
+            "/rasch/admin",
+            "🎯 Rasch testlar: kodlar, natijalar (Excel), kalitlarni tahrirlash va o'chirish.",
+            "📚 Rasch testlarim",
+        )
+        return ADMIN_ACTION
 
     if text in {"❌ admin paneldan chiqish", "admin paneldan chiqish"}:
         context.user_data.pop("admin_state", None)
@@ -1728,7 +1747,12 @@ rasch_test.configure(
     get_user=get_user_by_telegram_id,
     admin_keyboard=admin_keyboard,
 )
-rasch_web.register(app, is_valid_user=is_valid_user, upsert_user=upsert_user_with_access_key)
+rasch_web.register(
+    app,
+    is_valid_user=is_valid_user,
+    upsert_user=upsert_user_with_access_key,
+    bot_token=BOT_TOKEN,
+)
 
 
 if __name__ == "__main__":
