@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import io
 import os
 import re
@@ -31,6 +31,8 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+
+import rasch_test
 
 try:
     from openpyxl import Workbook
@@ -139,7 +141,7 @@ def region_keyboard() -> ReplyKeyboardMarkup:
 
 def start_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["Test yaratish", "Testda qatnashish"]],
+        [["Test yaratish", "Testda qatnashish"], ["🎯 Rasch test"]],
         resize_keyboard=True,
         one_time_keyboard=True,
     )
@@ -1055,6 +1057,7 @@ async def _send_access_button_or_text(message, text: str, site_link: str) -> Non
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
+    rasch_test.clear_pending(update.effective_user.id)
 
     tg_id = update.effective_user.id
     existing = get_user_by_telegram_id(tg_id)
@@ -1134,6 +1137,9 @@ async def test_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 async def start_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     text = (update.message.text or "").strip().lower()
+    if "rasch" in text:
+        await rasch_test.ask_code(update)
+        return ConversationHandler.END
     if "yarat" in text:
         await update.message.reply_text(
             "Test yaratish uchun @Matematika_prime_admin shu adminga bog'laning !!!",
@@ -1148,7 +1154,7 @@ async def start_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         return TEST_CODE
 
     await update.message.reply_text(
-        "Iltimos, tugmadan tanlang: Test yaratish yoki Testda qatnashish.",
+        "Iltimos, tugmadan tanlang: Test yaratish, Testda qatnashish yoki Rasch test.",
         reply_markup=start_menu_keyboard(),
     )
     return START_CHOICE
@@ -1237,7 +1243,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 def admin_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["🧪 Test yaratish", "🖼 Rasmli test yaratish"], ["📊 Natijalarni olish", "🗑 Test o'chirish"], ["❌ Admin paneldan chiqish"]],
+        [["🧪 Test yaratish", "🖼 Rasmli test yaratish"], ["📊 Natijalarni olish", "🗑 Test o'chirish"], ["🎯 Rasch test yaratish", "🎯 Rasch natijalari"], ["❌ Admin paneldan chiqish"]],
         resize_keyboard=True,
     )
 
@@ -1280,6 +1286,14 @@ async def admin_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         context.user_data["admin_state"] = "delete_number"
         await update.message.reply_text("Qaysi testni o'chiramiz? Raqamini kiriting (masalan: 12) 🗑")
         return ADMIN_TEST_NUMBER
+
+    if text in {"🎯 rasch test yaratish", "rasch test yaratish"}:
+        await rasch_test.admin_begin_create(update, context)
+        return ConversationHandler.END
+
+    if text in {"🎯 rasch natijalari", "rasch natijalari"}:
+        await rasch_test.admin_begin_results(update, context)
+        return ConversationHandler.END
 
     if text in {"❌ admin paneldan chiqish", "admin paneldan chiqish"}:
         context.user_data.pop("admin_state", None)
@@ -1661,6 +1675,13 @@ def run_bot() -> None:
 
     application.add_handler(user_conv)
     application.add_handler(edit_conv)
+    rasch_test.register(
+        application,
+        db_conn=db_conn,
+        is_admin=is_admin,
+        get_user=get_user_by_telegram_id,
+        admin_keyboard=admin_keyboard,
+    )
     application.add_error_handler(on_error)
 
     loop = asyncio.new_event_loop()
@@ -1675,56 +1696,3 @@ if __name__ == "__main__":
     flask_thread.start()
 
     run_bot()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
