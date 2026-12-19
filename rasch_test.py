@@ -7,16 +7,12 @@ Test tuzilishi (jami 55 ta band):
 
 Natija Rasch modeli bo'yicha hisoblanadi (savol qiyinligi real javoblardan).
 
-Buyruqlar:
-  Talaba:  /rtest [KOD]            - Rasch testda qatnashish
-           /rcancel                - kutilayotgan kiritishni bekor qilish
-  Admin:   /rcreate                - yangi Rasch test yaratish
-           /rresults <nom>         - natijalar (Excel)
-           /rcalib <nom>           - savol qiyinliklarini qayta hisoblash
-           /rtests                 - testlar ro'yxati va kodlari
-           /rdelete <nom>          - testni o'chirish
+Botda ishlatilishi (main.py dagi tugmalar orqali):
+  Talaba:  /start -> "🎯 Rasch test" tugmasi -> test kodi -> javoblar varaqasi
+  Admin:   /admin -> "🎯 Rasch test yaratish" va "🎯 Rasch natijalari" tugmalari
 
-Mavjud main.py ga tegmaydi. Ulash: register(application, ...) (run_with_rasch.py qiladi).
+Qo'shimcha buyruqlar (ixtiyoriy):
+  /rtest [KOD], /rcancel, /rcreate, /rresults <nom>, /rcalib <nom>, /rtests, /rdelete <nom>
 """
 
 import io
@@ -30,7 +26,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from fractions import Fraction
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, ReplyKeyboardRemove, Update
 from telegram.error import BadRequest
 from telegram.ext import (
     CallbackQueryHandler,
@@ -632,6 +628,54 @@ async def _begin_test(update: Update, context: ContextTypes.DEFAULT_TYPE, code: 
     return True
 
 
+def clear_pending(tg_id: int) -> None:
+    """main.py dagi /start chaqirilganda kutilayotgan kiritishni tozalaydi."""
+    try:
+        with _db() as c:
+            _clear_state(c, tg_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def ask_code(update: Update) -> None:
+    """Menyudagi "Rasch test" tugmasi bosilganda: test kodini so'raydi."""
+    tg_id = update.effective_user.id
+    with _db() as c:
+        _set_state(c, tg_id, "code")
+    await update.effective_message.reply_text(
+        "🎯 Rasch test kodini yuboring:\n(Bekor qilish: /rcancel)", reply_markup=ReplyKeyboardRemove()
+    )
+
+
+async def admin_begin_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    tg_id = update.effective_user.id
+    context.user_data.pop("admin_state", None)
+    with _db() as c:
+        _set_state(c, tg_id, "a_name")
+    await update.effective_message.reply_text(
+        "🎯 Yangi Rasch test. Test nomini/raqamini kiriting (masalan: 55):\nBekor qilish: /rcancel",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+
+
+async def admin_begin_results(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    tg_id = update.effective_user.id
+    context.user_data.pop("admin_state", None)
+    with _db() as c:
+        _set_state(c, tg_id, "a_results")
+    await update.effective_message.reply_text(
+        "🎯 Qaysi Rasch test natijasi kerak? Test nomini kiriting (masalan: 55):\nBekor qilish: /rcancel",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+
+
+async def _back_to_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    kb = _deps.get("admin_keyboard")
+    if kb:
+        context.user_data["admin_state"] = "action"
+        await update.effective_message.reply_text("Yana amal tanlang 👇", reply_markup=kb())
+
+
 async def cmd_rtest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     tg_id = update.effective_user.id
     if not _deps["get_user"](tg_id):
@@ -823,7 +867,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if not _deps["is_admin"](tg_id):
                 _clear_state(c, tg_id)
                 return
-            await _admin_step(update, c, tg_id, mode, data, text)
+            await _admin_step(update, c, tg_id, mode, data, text, context)
             return
         else:
             _clear_state(c, tg_id)
@@ -852,8 +896,18 @@ def _gen_code(c) -> str:
             return code
 
 
-async def _admin_step(update, c, tg_id: int, mode: str, data: dict, text: str) -> None:
+async def _admin_step(update, c, tg_id: int, mode: str, data: dict, text: str, context) -> None:
     msg = update.message
+    if mode == "a_results":
+        t = _find_test(c, text)
+        if not t:
+            await msg.reply_text("Bunday Rasch test topilmadi. Test nomini qayta kiriting (yoki /rcancel):")
+            return
+        _clear_state(c, tg_id)
+        await _send_results(update, c, t, text)
+        await _back_to_admin_panel(update, context)
+        return
+
     if mode == "a_name":
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", text):
             await msg.reply_text("Nom faqat harf, raqam, - yoki _ dan iborat bo'lsin (masalan: 55). Qayta kiriting:")
@@ -915,8 +969,9 @@ async def _admin_step(update, c, tg_id: int, mode: str, data: dict, text: str) -
             f"Jami {N_ITEMS} ta band (1-32 A-D, 33-35 A-F, 36-45 a/b qism).\n\n"
             f"Test kodi: {code}\n"
             f"Talabalar uchun: /rtest {code}\n"
-            f"Natijalar: /rresults {data['name']}"
+            f"Natijalar: admin paneldagi «🎯 Rasch natijalari» tugmasi"
         )
+        await _back_to_admin_panel(update, context)
 
 
 async def cmd_rcreate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -999,45 +1054,40 @@ async def cmd_rcalib(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text("\n".join(lines))
 
 
-async def cmd_rresults(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not _deps["is_admin"](update.effective_user.id):
-        await update.message.reply_text("Kechirasiz, sizda admin huquqi yo'q ⛔")
-        return
-    if not context.args:
-        await update.message.reply_text("Foydalanish: /rresults 55")
-        return
+async def _send_results(update: Update, c, t, arg: str) -> None:
     if Workbook is None:
-        await update.message.reply_text("openpyxl o'rnatilmagan.")
+        await update.effective_message.reply_text("openpyxl o'rnatilmagan.")
         return
-
-    with _db() as c:
-        t = _find_test(c, context.args[0])
-        if not t:
-            await update.message.reply_text("Test topilmadi.")
-            return
-        subs = c.execute(
-            "SELECT s.id, s.telegram_id, s.raw_score, s.submitted_at, u.first_name, u.last_name, u.region "
-            "FROM rt_submissions s LEFT JOIN users u ON u.telegram_id = s.telegram_id WHERE s.test_id = ?",
-            (t["id"],),
-        ).fetchall()
-        if not subs:
-            await update.message.reply_text(f"{t['title']} uchun hali natija yo'q.")
-            return
-        table = score_table(c, t["id"])
-        ok_by_sub: dict[int, dict[str, int]] = {}
-        for r in c.execute(
-            "SELECT a.submission_id, a.item, a.is_correct FROM rt_answers a "
-            "JOIN rt_submissions s ON s.id = a.submission_id WHERE s.test_id = ?",
-            (t["id"],),
-        ).fetchall():
-            ok_by_sub.setdefault(r["submission_id"], {})[r["item"]] = r["is_correct"]
-        diff = {r["item"]: r["difficulty"] for r in c.execute("SELECT item, difficulty FROM rt_items WHERE test_id = ?", (t["id"],)).fetchall()}
+    subs = c.execute(
+        "SELECT s.id, s.telegram_id, s.raw_score, s.submitted_at, u.first_name, u.last_name, u.region "
+        "FROM rt_submissions s LEFT JOIN users u ON u.telegram_id = s.telegram_id WHERE s.test_id = ?",
+        (t["id"],),
+    ).fetchall()
+    if not subs:
+        await update.effective_message.reply_text(f"{t['title']} uchun hali natija yo'q.")
+        return
+    table = score_table(c, t["id"])
+    ok_by_sub: dict[int, dict[str, int]] = {}
+    for r in c.execute(
+        "SELECT a.submission_id, a.item, a.is_correct FROM rt_answers a "
+        "JOIN rt_submissions s ON s.id = a.submission_id WHERE s.test_id = ?",
+        (t["id"],),
+    ).fetchall():
+        ok_by_sub.setdefault(r["submission_id"], {})[r["item"]] = r["is_correct"]
+    diff = {
+        r["item"]: r["difficulty"]
+        for r in c.execute("SELECT item, difficulty FROM rt_items WHERE test_id = ?", (t["id"],)).fetchall()
+    }
 
     subs = sorted(subs, key=lambda r: (-r["raw_score"], r["submitted_at"]))
     wb = Workbook()
     ws = wb.active
     ws.title = "Natijalar"
-    ws.append(["#", "Ism", "Familiya", "Viloyat", "Telegram ID", "To'g'ri (xom)"] + [s[0] for s in SECTIONS] + ["Rasch ball", "Sana"])
+    ws.append(
+        ["#", "Ism", "Familiya", "Viloyat", "Telegram ID", "To'g'ri (xom)"]
+        + [s_[0] for s_ in SECTIONS]
+        + ["Rasch ball", "Sana"]
+    )
     for i, r in enumerate(subs, start=1):
         secs = _section_scores(ok_by_sub.get(r["id"], {}))
         ball = table.get(r["raw_score"]) if table else None
@@ -1064,16 +1114,33 @@ async def cmd_rresults(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     stream.seek(0)
     cap = f"📊 {t['title']}: {n} ta ishtirokchi"
     if table is None:
-        cap += f"\nRasch ball hali hisoblanmadi (kamida {MIN_STUDENTS} ta kerak yoki /rcalib {context.args[0]})."
-    await update.message.reply_document(document=InputFile(stream, filename=f"{t['title']}-natijalar.xlsx"), caption=cap)
+        cap += f"\nRasch ball hali hisoblanmadi (kamida {MIN_STUDENTS} ta ishtirokchi kerak yoki /rcalib {arg})."
+    await update.effective_message.reply_document(
+        document=InputFile(stream, filename=f"{t['title']}-natijalar.xlsx"), caption=cap
+    )
+
+
+async def cmd_rresults(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _deps["is_admin"](update.effective_user.id):
+        await update.message.reply_text("Kechirasiz, sizda admin huquqi yo'q ⛔")
+        return
+    if not context.args:
+        await update.message.reply_text("Foydalanish: /rresults 55")
+        return
+    with _db() as c:
+        t = _find_test(c, context.args[0])
+        if not t:
+            await update.message.reply_text("Test topilmadi.")
+            return
+        await _send_results(update, c, t, context.args[0])
 
 
 # --------------------------------------------------------------------------- #
 # Ulash
 # --------------------------------------------------------------------------- #
-def register(application, *, db_conn, is_admin, get_user) -> None:
+def register(application, *, db_conn, is_admin, get_user, admin_keyboard=None) -> None:
     """Handlerlarni mavjud Application ga qo'shadi (asosiy handlerlardan keyin chaqiring)."""
-    _deps.update(db_conn=db_conn, is_admin=is_admin, get_user=get_user)
+    _deps.update(db_conn=db_conn, is_admin=is_admin, get_user=get_user, admin_keyboard=admin_keyboard)
     init_tables()
     application.add_handler(CommandHandler("rtest", cmd_rtest))
     application.add_handler(CommandHandler("rcancel", cmd_rcancel))
