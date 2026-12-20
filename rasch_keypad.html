@@ -1,45 +1,142 @@
+{% raw %}
+<style>
+#kp{--ac:#0867ce;--soft:#d9eaff;--ink:#16304c;max-height:92vh;max-height:92dvh;overflow-y:auto;background:#eff4fb;padding:11px 12px calc(10px + env(safe-area-inset-bottom));border:1px solid #cddcef;box-shadow:0 -9px 40px #102b5426;touch-action:manipulation}
+#kp button{display:flex;align-items:center;justify-content:center;min-width:0;padding:0;color:var(--ink);font-weight:600;border-radius:11px;background:white;box-shadow:0 1px 2px #2c4d7524;min-height:clamp(36px,5.7vh,48px);font-size:20px}
+#kp button:active{filter:brightness(.89);transform:scale(.96)}
+#kp button:focus-visible{outline:2px solid var(--ac)}
+#kp .mh,#kp .mt,#kp .mg,#kp .mf{display:grid;align-items:stretch;gap:5px}
+#kp .mh{grid-template-columns:1fr auto auto;align-items:center;font-size:14px;font-weight:700}
+#kp .mh button{font-size:14px;min-height:30px;color:var(--ac);background:transparent;padding:0 6px;box-shadow:none}
+#kp .md{display:flex;align-items:center;background:white;border:1px solid #bed5f2;border-radius:12px;margin:7px 0;padding:0 9px;gap:6px}
+#kp .me{flex:1;min-width:0;overflow-x:auto;white-space:pre;scrollbar-width:none;line-height:44px;font:600 22px/44px "Cambria Math",Georgia,serif;cursor:text}
+#kp .me span{display:inline-block}
+#kp .me i{display:inline-block;width:2px;height:25px;background:var(--ac);vertical-align:middle;border-radius:2px}
+#kp .me small{font:400 15px system-ui;color:#8496ae;padding-left:6px}
+#kp .mc{font-size:11px;color:#637793}
+#kp .mt{grid-template-columns:repeat(3,1fr);padding:3px;background:#dee7f3;border-radius:12px}
+#kp .mt button{font-size:13px;min-height:32px;background:none;box-shadow:none;color:#465d77}
+#kp .mt button[aria-pressed=true]{color:var(--ac);background:white;box-shadow:0 1px 3px #28425e23}
+#kp .mg{grid-template-columns:repeat(6,minmax(0,1fr))}
+#kp .mg .op,#kp .mf .op{color:#145eb6;background:var(--soft)}
+#kp .mg .func{font:600 clamp(15px,4.1vw,19px) "Cambria Math",Georgia,serif}
+#kp .mh .clear{color:#b43949}
+#kp .mf{grid-template-columns:1fr 1fr 1fr 1fr 2.1fr;margin-top:6px}
+#kp .mf .next{color:#fff;background:var(--ac);font-size:14px}
+#kp .mf .erase{color:#ad3447;background:#ffe3e6}
+#kp .hint{color:#425b78;font-size:11.5px;line-height:1.25;margin:6px 1px;min-height:15px}
+#kp .hint.err{color:#ae2340}
+body.kp-open .body{padding-bottom:calc(var(--kph,435px) + 45px)}
+.wcard,.fl,.fld,.wcard>*{min-width:0}
+.fld{overflow-wrap:anywhere}
+@media(max-height:700px){body.kp-open .top .name-row,body.kp-open .top .top-row{display:none}}
+@media(max-height:530px){#kp{padding-top:4px}#kp button{min-height:30px;font-size:16px}#kp .me{line-height:32px}#kp .md,#kp .hint{margin:3px 0}#kp .mg{gap:3px}#kp .mt button{min-height:25px}}
+</style>
 <script>
-/* Matematik klaviatura: talaba javobi va admin kalitlari uchun umumiy. */
-window.RaschKeypad = (function () {
-  "use strict";
-  var MAX = 30;
-  // [belgi, qiymat, sinf]
-  var ROWS = [
-    [["7"], ["8"], ["9"], ["("], [")"]],
-    [["4"], ["5"], ["6"], ["×"], ["/"]],
-    [["1"], ["2"], ["3"], ["+"], ["−", "-"]],
-    [["0"], ["."], ["√"], ["^"], ["x²", "sq"]],
-    [["π"], [";"], ["C", "clr", "fn"], ["⌫", "bs", "fn"], ["▶", "next", "go"]]
-  ];
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
-  }
-  return {
-    MAX: MAX,
-    /* Klaviatura HTML'i. hint ixtiyoriy: kichik izoh matni. */
-    html: function (title, value, hint) {
-      var keys = ROWS.map(function (row) {
-        return row.map(function (k) {
-          var v = k.length > 1 ? k[1] : k[0];
-          return '<button type="button" class="k ' + (k[2] || "") + '" data-k="' + esc(v) + '">' + esc(k[0]) + "</button>";
-        }).join("");
-      }).join("");
-      return '<div class="kp-head"><div class="kp-title">' + esc(title) + "</div>" +
-        '<div class="kp-val" id="kpVal">' + esc(value || "") + "</div>" +
-        '<button type="button" class="kp-x" data-k="close">Yopish</button></div>' +
-        (hint ? '<div class="kp-hint">' + esc(hint) + "</div>" : "") +
-        '<div class="kp-grid kp5">' + keys + "</div>";
-    },
-    /* Tugma bosilganda yangi qiymatni qaytaradi (next/close ni chaqiruvchi hal qiladi). */
-    apply: function (cur, k) {
-      if (k === "bs") return cur.slice(0, -1);
-      if (k === "clr") return "";
-      var add = k === "sq" ? "^2" : k;
-      if (cur.length + add.length > MAX) return cur;
-      return cur + add;
-    }
-  };
+window.RaschKeypad=(()=>{
+"use strict";
+const MAX=60;
+const pages=[
+ ["7","8","9","÷","(",")","4","5","6","×","x²","√","1","2","3","−","xʸ","π","0",".",";","+","a⁄b","%"],
+ ["sin","cos","tan","ctg","°","π","asin","acos","atan","ln","lg","log₂","√","∛","|x|","x²","x³","xʸ","e","eˣ","10ˣ","1/x","n!","%"],
+ ["x","y","z","a","b","n","=","<",">","≤","≥","∞","(",")","[","]",";","±","π","√","x²","xʸ","×","÷"]
+];
+const values={"÷":"/","−":"-","x²":"^2","x³":"^3","xʸ":"^(~)","√":"√(~)","∛":"∛(~)","|x|":"abs(~)","n!":"!","a⁄b":"/(~)","log₂":"log2(~)","eˣ":"e^(~)","10ˣ":"10^(~)","1/x":"1/(~)"};
+for(const name of ["sin","cos","tan","ctg","asin","acos","atan","ln","lg"]) values[name]=name+"(~)";
+function mount(root,opts){
+ let text=opts.value,pos=text.length,page=0,history=[];
+ function button(label,cmd,cls="",title=label){
+   const b=document.createElement("button");b.type="button";b.textContent=label;b.dataset.key=cmd;b.className=cls;b.setAttribute("aria-label",title);return b;
+ }
+ root.hidden=false;
+ root.innerHTML='<div class="mh"><strong></strong></div><div class="md"><div class="me" id="kpVal" role="textbox" aria-readonly="true" aria-label="Javob"></div><span class="mc"></span></div><div class="mt"></div><div class="hint" role="status"></div><div class="mg"></div><div class="mf"></div>';
+ const $=s=>root.querySelector(s), screen=$(".me"), hint=$(".hint");
+ $("strong").textContent=opts.title;
+ $(".mh").append(button("Tozalash","clear","clear"),button("Yopish","close"));
+ ["Asosiy","Funksiyalar","Belgilar"].forEach((v,i)=>$(".mt").append(button(v,"tab"+i)));
+ $(".mf").append(button("←","left","op","Chapga"),button("→","right","op","O‘ngga"),button("↶","undo","op","Bekor qilish"),button("⌫","back","erase","O‘chirish"),button(opts.last?"Tayyor ✓":"Keyingi ›","next","next"));
+ function draw(){
+   screen.replaceChildren();
+   for(let i=0;i<=text.length;i++){
+     if(i===pos)screen.append(document.createElement("i"));
+     if(i<text.length){let ch=document.createElement("span");ch.dataset.offset=i;ch.textContent=text[i];screen.append(ch);}
+   }
+   if(!text){const ph=document.createElement("small");ph.textContent="Javobni kiriting";screen.append(ph);}
+   $(".mc").textContent=text.length+"/"+MAX;
+   const caret=$("i").getBoundingClientRect(),box=screen.getBoundingClientRect();
+   if(caret.right>box.right-5)screen.scrollLeft+=caret.right-box.right+10;
+   if(caret.left<box.left)screen.scrollLeft-=box.left-caret.left+10;
+   hint.className="hint";
+   hint.textContent=["Bir nechta javob uchun ; qo‘ying. Masalan, 2;−2","sin(30°) yoki sin(π/6) · ° bo‘lmasa radian","Harf va tengsizliklar matn sifatida tekshiriladi."][page];
+   if(opts.admin && page===2)hint.textContent="«yoki» muqobil kalit uchun. Masalan, 2|3";
+   document.body.style.setProperty("--kph",root.offsetHeight+"px");
+ }
+ function tab(n){
+   page=n;
+   [...$(".mt").children].forEach((b,i)=>b.setAttribute("aria-pressed",String(i===page)));
+   $(".mg").replaceChildren();
+   pages[page].forEach(k=>{
+     if(opts.admin&&page===2&&k==="÷")k="yoki";
+     const cls=(page===0&&!/^[0-9.]$/.test(k)?"op ":"")+(page||k.length>1?"func":"");
+     $(".mg").append(button(k,"put:"+k,cls));
+   });draw();
+ }
+ function edit(key){
+   if(key==="close"||key==="next"){opts.move(key);return;}
+   if(key.startsWith("tab")){tab(Number(key.slice(3)));return;}
+   if(key==="left"||key==="right"){if(key==="right"&&text.slice(pos,pos+3)===")/(")pos+=3;else pos=Math.max(0,Math.min(text.length,pos+(key==="left"?-1:1)));draw();return;}
+   if(key==="undo"){
+     if(!history.length)return;
+     [text,pos]=history.pop();
+   }else{
+     let end=pos, start=pos, insert="", offset=0;
+     if(key==="back"){
+       if(!pos)return;
+       start--;if(text[start]==="("&&text[pos]===")")end++;
+     }else if(key==="clear"){start=0;end=text.length;}
+     else if(key.startsWith("put:")){
+       let k=key.slice(4);
+       if(k===")"&&text[pos]===")"){pos++;draw();return;}
+       let tpl=k==="yoki"?"|":(values[k]||k);
+       if(k==="a⁄b"&&(!pos||"+-×/(;".includes(text[pos-1])))tpl="(~)/()";
+       insert=tpl.replace("~","");offset=tpl.includes("~")?tpl.indexOf("~"):insert.length;
+     }else return;
+     let result=text.slice(0,start)+insert+text.slice(end);
+     if(result.length>MAX){hint.textContent="Javob 60 belgidan oshmasin.";hint.className="hint err";return;}
+     if(text===result)return;
+     history.push([text,pos]);if(history.length>80)history.shift();
+     text=result;pos=start+offset;
+     if(page===1&&offset<insert.length)tab(0);
+   }
+   draw();opts.change(text);
+ }
+ root.onclick=e=>{
+   const b=e.target.closest("button[data-key]");
+   if(b){edit(b.dataset.key);return;}
+   if(screen.contains(e.target)){
+     const s=e.target.closest("[data-offset]");
+     if(s){const rect=s.getBoundingClientRect();pos=Number(s.dataset.offset)+(e.clientX>rect.left+rect.width/2?1:0);}
+     else pos=text.length;
+     draw();
+   }
+ };
+ root.handleMathKey=edit;
+ tab(0);
+ requestAnimationFrame(()=>{
+   if(root.hidden)return;
+   const el=document.querySelector(".fld.act");
+   if(el){const r=el.getBoundingClientRect(), y=root.getBoundingClientRect().top;
+     const top=document.querySelector(".top").getBoundingClientRect().bottom+6;
+     if(r.bottom>y-12||r.top<top)window.scrollBy(0,r.top-Math.max(top,(top+y-r.height)/2));}
+ });
+}
+document.addEventListener("keydown",e=>{
+ const root=document.getElementById("kp");
+ if(!root||root.hidden||!root.handleMathKey||e.metaKey||e.ctrlKey||e.altKey||e.target.matches("input,textarea")||document.querySelector(".modal:not([hidden])"))return;
+ let cmd={ArrowLeft:"left",ArrowRight:"right",Backspace:"back",Escape:"close",Enter:"next"}[e.key];
+ if(!cmd&&/^[0-9a-zA-Z()+*/.,;^%=!<>\-]$/.test(e.key))cmd="put:"+e.key;
+ if(cmd){e.preventDefault();root.handleMathKey(cmd);}
+});
+return {mount};
 })();
 </script>
+{% endraw %}

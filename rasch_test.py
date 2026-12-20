@@ -49,7 +49,7 @@ MIN_STUDENTS = int(os.getenv("RASCH_MIN_STUDENTS", "30"))
 SCALE_CENTER = float(os.getenv("RASCH_SCALE_CENTER", "50"))
 SCALE_UNIT = float(os.getenv("RASCH_SCALE_UNIT", "12.5"))  # 1 logit = 12.5 ball
 MAX_LOGIT = 6.0
-MAX_INPUT_LEN = 14
+MAX_INPUT_LEN = 60
 
 ITEMS: list[str] = (
     [str(i) for i in range(1, 36)]
@@ -204,7 +204,7 @@ def item_title(item: str) -> str:
 
 
 # --- Matematik ifodalar: kasr, ildiz, daraja, pi, ko'p javob (xavfsiz parser, eval yo'q) ---
-_ANSWER_RE = re.compile(r"[0-9A-Za-z.,/+\-−–—×÷·*^√π()\[\];∞²³<>≤≥=| ]{1,40}")
+_ANSWER_RE = re.compile(r"[0-9A-Za-z.,/+\-−–—×÷·*^√π()\[\];∞²³<>≤≥=|∛°!%± ]{1,60}")
 _SYMBOLS = (
     ("−", "-"), ("–", "-"), ("—", "-"), ("×", "*"), ("·", "*"), ("÷", "/"),
     ("²", "^2"), ("³", "^3"), (",", "."), (" ", ""),
@@ -216,6 +216,26 @@ def _prep(s: str) -> str:
     for a, b in _SYMBOLS:
         s = s.replace(a, b)
     return s
+
+
+def _tan(x):
+    if abs(math.cos(x)) < 1e-14:
+        raise ValueError("tan aniqlanmagan")
+    return math.tan(x)
+
+
+def _cot(x):
+    if abs(math.sin(x)) < 1e-14:
+        raise ValueError("ctg aniqlanmagan")
+    return math.cos(x)/math.sin(x)
+
+
+_FUNCTIONS = {
+    "sin": math.sin, "cos": math.cos, "tan": _tan, "tg": _tan, "ctg": _cot,
+    "asin": math.asin, "acos": math.acos, "atan": math.atan,
+    "ln": math.log, "lg": math.log10, "log2": math.log2,
+    "abs": abs, "cbrt": lambda x: math.copysign(abs(float(x))**(1/3),x)
+}
 
 
 def _tokenize(s: str):
@@ -235,7 +255,7 @@ def _tokenize(s: str):
                 num = num[:-1]
             toks.append(("n", Fraction(num)))
             i = j
-        elif ch in "+-*/^()":
+        elif ch in "+-*/^()!%°":
             toks.append((ch, None))
             i += 1
         elif ch == "π" or s.startswith("pi", i):
@@ -244,8 +264,18 @@ def _tokenize(s: str):
         elif ch == "√" or s.startswith("sqrt", i):
             toks.append(("sqrt", None))
             i += 1 if ch == "√" else 4
+        elif ch == "∛":
+            toks.append(("fn","cbrt"))
+            i+=1
+        elif ch=="e":
+            toks.append(("n", math.e))
+            i+=1
         else:
-            return None
+            name=next((f for f in _FUNCTIONS if s.startswith(f+"(",i)),None)
+            if not name:
+                return None
+            toks.append(("fn", name))
+            i+=len(name)
     return toks
 
 
@@ -262,7 +292,7 @@ def _sqrt(v):
 def _pow(a, b):
     if isinstance(a, Fraction) and isinstance(b, Fraction) and b.denominator == 1:
         n = b.numerator
-        if abs(n) > 64 or abs(a.numerator).bit_length() * abs(n) > 4000:
+        if abs(n) > 64 or max(abs(a.numerator).bit_length(),a.denominator.bit_length()) * abs(n) > 4000:
             raise ValueError("too big")
         if a == 0 and n < 0:
             raise ZeroDivisionError
@@ -311,7 +341,7 @@ class _Parser:
                     v = v / r
                 else:
                     v = v * r
-            elif p in ("n", "pi", "sqrt", "("):  # yashirin ko'paytirish: 2√2, 3π, 2(x)
+            elif p in ("n", "pi", "sqrt", "fn", "("):  # yashirin ko'paytirish: 2√2, 3π, 2(x)
                 v = v * self.power()
             else:
                 return v
@@ -328,6 +358,16 @@ class _Parser:
 
     def power(self):
         base = self.atom()
+        while self.peek() in ("!", "%", "°"):
+            suffix=self.eat()[0]
+            if suffix == "!":
+                if not (0 <= base <= 100 and base == int(base)):
+                    raise ValueError("Faktorial 0–100 butun sonlar uchun")
+                base=Fraction(math.factorial(int(base)))
+            elif suffix == "%":
+                base=base/100
+            else:
+                base=math.radians(float(base))
         if self.peek() == "^":
             self.eat()
             return _pow(base, self.unary())
@@ -339,6 +379,14 @@ class _Parser:
             raise ValueError("unexpected end")
         if p == "n":
             return self.eat()[1]
+        if p == "fn":
+            fn=self.eat()[1]
+            if self.peek() != "(":
+                raise ValueError("Qavs kerak")
+            result=_FUNCTIONS[fn](self.atom())
+            if isinstance(result,float) and not math.isfinite(result):
+                raise ValueError("Natija aniqlanmagan")
+            return result
         if p == "pi":
             self.eat()
             return math.pi
@@ -422,6 +470,8 @@ def format_value(v) -> str:
     if isinstance(v, Fraction):
         if v.denominator == 1:
             return str(v.numerator)
+        if max(v.numerator.bit_length(),v.denominator.bit_length()) > 900:
+            return "Juda katta kasr"
         return f"{v.numerator}/{v.denominator} = {float(v):.8g}"
     return f"≈ {v:.8g}"
 
@@ -703,10 +753,12 @@ def render(test, d: dict):
             "Kasr: 3/4, o'nlik: 2.5, manfiy: -7"
         )
         pad = [
-            ["7", "8", "9", ("⌫", "bs")],
-            ["4", "5", "6", ("/", "slash")],
-            ["1", "2", "3", ("−", "minus")],
-            ["0", ("•", "dot"), ("🗑", "clr"), ("✅ OK", "ok")],
+            ["7","8","9","(",")",("⌫","bs")],
+            ["4","5","6","×",("/", "slash"),"√"],
+            ["1","2","3","+",("−","minus"),"^"],
+            ["0",(".", "dot"),";","π","%","!"],
+            [("sin","sin"),("cos","cos"),("tg","tg"),("ctg","ctg"),"°","∛"],
+            [("ln","ln"),("lg","lg"),"e",("x²","sq"),("AC","clr"),("✅ OK","ok")],
         ]
         for prow in pad:
             line = []
@@ -1025,7 +1077,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if item_kind(item) != "text":
                 await q.answer()
                 return
-            keymap = {"dot": ".", "slash": "/", "minus": "-"}
+            keymap = {"dot": ".", "slash": "/", "minus": "-", "sq":"^2",
+                      **{k:k+"(" for k in ("sin","cos","tg","ctg","ln","lg")}}
             if arg == "bs":
                 d["buf"] = d["buf"][:-1]
             elif arg == "clr":
@@ -1041,9 +1094,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 else:
                     d["view"] = "ov"
             else:
-                ch = keymap.get(arg, arg)
-                if len(d["buf"]) < MAX_INPUT_LEN and (ch.isdigit() or ch in "./-"):
+                ch = keymap.get(arg, arg if len(arg)==1 and arg in "0123456789()+×√∛π°^;!%e" else "")
+                if len(d["buf"])+len(ch) <= MAX_INPUT_LEN:
                     d["buf"] += ch
+                else:
+                    toast = "Javob 60 belgidan oshmasin."
         elif act == "n":
             step = 1 if arg == "1" else -1
             new = d["cur"] + step
@@ -1123,7 +1178,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if not d or d["view"] != "q" or item_kind(ITEMS[d["cur"]]) != "text":
                 _clear_state(c, tg_id)
                 return
-            if len(text) > 30:
+            if len(text) > MAX_INPUT_LEN:
                 await update.message.reply_text("Javob juda uzun. Qisqaroq yozing.")
                 return
             d["answers"][ITEMS[d["cur"]]] = text
@@ -1438,7 +1493,7 @@ def validate_keys(mc, written):
             if not v:
                 missing.append(it)
             elif not _ANSWER_RE.fullmatch(v):
-                return None, f"{it}: javobda ruxsat etilmagan belgi bor yoki juda uzun (40 belgigacha)."
+                return None, f"{it}: javobda ruxsat etilmagan belgi bor yoki juda uzun (60 belgigacha)."
             else:
                 keys[it] = v
         else:

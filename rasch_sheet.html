@@ -31,7 +31,7 @@
       { name: "36–45", ids: ITEMS.filter(function (i) { return i.kind === "text"; }).map(function (i) { return i.id; }) }
     ];
     var TEXT_IDS = TABS[2].ids;
-    var MAX_LEN = 14;
+
 
     var answers = {};
     Object.keys(CFG.answers || {}).forEach(function (k) { answers[k] = CFG.answers[k]; });
@@ -73,7 +73,7 @@
         window.scrollTo(0, 0);
       });
       $("#body").addEventListener("click", onBodyClick);
-      $("#kp").addEventListener("click", onKpClick);
+
       $("#finish").addEventListener("click", askFinish);
       renderTabs();
       renderBody();
@@ -150,8 +150,6 @@
       document.querySelectorAll(".fld").forEach(function (el) {
         el.classList.toggle("act", el.getAttribute("data-f") === id);
       });
-      var el = document.querySelector('[data-f="' + id + '"]');
-      if (el) { setTimeout(function () { el.scrollIntoView({ block: "center", behavior: "smooth" }); }, 60); }
     }
     function closeKp() {
       kpId = null;
@@ -161,31 +159,21 @@
       document.querySelectorAll(".fld.act").forEach(function (el) { el.classList.remove("act"); });
     }
     function renderKp() {
-      var kp = $("#kp");
-      kp.hidden = false;
-      kp.innerHTML = RaschKeypad.html(itemTitle(kpId), answers[kpId] || "",
-        "Kasr: 3/4  ·  ildiz: √2  ·  daraja: x^2  ·  ko'p javob: 2;-2");
-    }
-    function onKpClick(e) {
-      var b = e.target.closest("[data-k]");
-      if (!b || !kpId) return;
-      var k = b.getAttribute("data-k");
-      var cur = answers[kpId] || "";
-      if (k === "close") { closeKp(); return; }
-      if (k === "next") {
-        var i = TEXT_IDS.indexOf(kpId);
-        if (i >= 0 && i < TEXT_IDS.length - 1) { openKp(TEXT_IDS[i + 1]); } else { closeKp(); }
-        haptic("light");
-        return;
-      }
-      cur = RaschKeypad.apply(cur, k);
-      if (cur) { answers[kpId] = cur; } else { delete answers[kpId]; }
-      var el = document.querySelector('[data-f="' + kpId + '"]');
-      if (el) { el.textContent = cur; el.classList.toggle("has", !!cur); }
-      $("#kpVal").textContent = cur;
-      haptic("light");
-      refresh();
-      scheduleSave();
+      const id = kpId, i = TEXT_IDS.indexOf(id);
+      RaschKeypad.mount($("#kp"), {
+        title: itemTitle(id), value: answers[id] || "", admin: false, last: i === TEXT_IDS.length-1,
+        move: function(action) {
+          if (action === "next" && i+1 < TEXT_IDS.length) openKp(TEXT_IDS[i+1]);
+          else closeKp();
+        },
+        change: function(cur) {
+          if(cur) answers[id] = cur;
+          else delete answers[id];
+          var el = document.querySelector('[data-f="' + id + '"]');
+          if(el){ el.textContent=cur; el.classList.toggle("has",!!cur); }
+          haptic("light"); refresh(); scheduleSave();
+        }
+      });
     }
 
     /* ------------------------------------------------------------ saqlash */
