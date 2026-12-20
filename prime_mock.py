@@ -2,7 +2,7 @@
 
 import asyncio, json, os, time, secrets, threading, logging
 from datetime import datetime, timezone, timedelta
-from functools import lru_cache
+
 from flask import request, jsonify
 from telegram import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup
 from telegram.ext import (
@@ -57,7 +57,7 @@ def expired(e):
 
 
 def start(c, t, u, geo, mode):
-    if mode not in ("W", "R") or not 0 <= geo < 2**45:
+    if mode not in ("W", "R", "T", "V") or not 0 <= geo < 2**45:
         raise ValueError("Tanlov xato.")
     if (
         exam(c, t)
@@ -66,7 +66,7 @@ def start(c, t, u, geo, mode):
         raise ValueError("Faqat yangi, javob kelmagan testni ochish mumkin.")
     c.execute(
         "INSERT INTO pm_exam VALUES (?,?,?,?,?,NULL,NULL)",
-        (t, u, int(time.time()), geo, mode),
+        (t, u, int(time.time()), geo, "V" if mode == "V" else "T"),
     )
 
 
@@ -84,8 +84,90 @@ def grade(x):
             ]
             if x >= b
         ),
-        "—",
+        "NC",
     )
+
+
+def score_matrix(matrix):
+    """Return item logits and a raw-score lookup for one complete common form."""
+    from math import exp
+    from statistics import fmean, stdev
+
+    n, width = len(matrix), len(rt.ITEMS)
+    if any(len(row) != width or any(x not in (0, 1) for x in row) for row in matrix):
+        raise ValueError("55 ta bandning to‘liq javoblari kerak.")
+    totals = [sum(row) for row in matrix]
+    # A local guardrail for practice groups, not an agency threshold.
+    eligible = (
+        n >= 30 and len(set(totals)) >= 3 and sum(0 < k < width for k in totals) >= 10
+    )
+    bs = [0.0] * width
+    if eligible:
+        # Bounded, regularized joint estimation. Center the item scale on zero.
+        from collections import Counter
+
+        counts = Counter(totals)
+        observed = list(map(sum, zip(*matrix)))
+        eligible = sum(0 < k < n for k in observed) >= 2
+        if eligible:
+            for iteration in range(100):
+                ability = {k: theta(k, bs) for k in counts}
+                updated = []
+                for b, correct in zip(bs, observed):
+                    expected, info = 0.0, 0.0
+                    for k, count in counts.items():
+                        p = 1 / (1 + exp(b - ability[k]))
+                        expected += count * p
+                        info += count * p * (1 - p)
+                    step = (expected - correct - 0.25 * b) / (info + 0.25)
+                    updated.append(b + max(-1.0, min(1.0, step)))
+                avg = fmean(updated)
+                updated = [x - avg for x in updated]
+                change = max(abs(x - y) for x, y in zip(updated, bs))
+                bs = updated
+                if change < 1e-6:
+                    break
+            else:
+                eligible = False
+    if eligible:
+        values = {k: theta(k, bs) for k in set(totals)}
+        population = [values[k] for k in totals]
+        mean, sd = fmean(population), stdev(population)
+        eligible = sd > 1e-8
+    if not eligible:
+        # No external calibration available. Equal item difficulties and a
+        # fixed reference scale. Do not label this a cohort-standardized score.
+        bs, mean, sd = [0.0] * width, 0.0, 1.0
+        values = {k: theta(k, bs) for k in set(totals)}
+    table = {}
+    for k, value in values.items():
+        z = (value - mean) / sd
+        score = max(0, 50 + 10 * z) if k else 0
+        table[k] = dict(
+            theta=value,
+            mu=mean,
+            sigma=sd,
+            z=z,
+            score=round(score, 2),
+            method="T" if eligible else "F",
+            n=n,
+        )
+    return bs, table
+
+
+def theta(raw, bs):
+    """Solve sum(P_i)=raw by bisection. Half-point adjustment at extremes."""
+    from math import exp
+
+    target = max(0.5, min(len(bs) - 0.5, raw))
+    lo, hi = min(bs) - 15, max(bs) + 15
+    for _ in range(42):
+        mid = (lo + hi) / 2
+        if sum(1 / (1 + exp(b - mid)) for b in bs) < target:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
 
 
 def calculate(c, e):
@@ -109,7 +191,7 @@ def calculate(c, e):
     if not n:
         return [], []
     matrix = [[v[i][1] for i in rt.ITEMS] for v in answers.values()]
-    bs = rt.estimate_difficulties(matrix)
+    bs, table = score_matrix(matrix)
     stats = []
     for j, i in enumerate(rt.ITEMS):
         k = sum(row[j] for row in matrix)
@@ -119,28 +201,38 @@ def calculate(c, e):
                 answered=sum(v[i][0] for v in answers.values()),
                 correct=k,
                 b=bs[j],
-                w=1 + (n - k + 0.5) / (n + 1),
+                wrong=sum(v[i][0] for v in answers.values()) - k,
                 geo=bool(e["geo"] & (1 << (int(i.rstrip("ab")) - 1))),
             )
         )
-    scale = 75 / sum(x["w"] for x in stats)
-    for x in stats:
-        x["w"] *= scale
+    # Optional weighted practice mode. This is not the Rasch likelihood.
+    from statistics import fmean, stdev
 
-    @lru_cache(None)
-    def rasch(raw):
-        if raw in (0, 55):
-            return 75 if raw else 0
-        return min(
-            75, max(0, rt.SCALE_CENTER + rt.SCALE_UNIT * rt._theta_for_raw(raw, bs))
-        )
-
+    weighted = e["mode"] == "V" and table[sum(matrix[0])]["method"] == "T"
+    if weighted:
+        for x in stats:
+            x["w"] = 1 + (n - x["correct"] + 0.5) / (n + 1)
+        points = [sum(k * x["w"] for k, x in zip(bits, stats)) for bits in matrix]
+        center, spread = fmean(points), stdev(points)
+        weighted = spread > 1e-8
     rows = []
-    for s, bits in zip(subs, matrix):
+    for idx, (s, bits) in enumerate(zip(subs, matrix)):
         r = dict(s)
         raw = sum(bits)
-        earned = [k * (x["w"] if e["mode"] == "W" else 1) for k, x in zip(bits, stats)]
-        total = round(sum(earned) if e["mode"] == "W" else rasch(raw), 2)
+        r.update(table[raw])
+        earned = bits
+        if weighted:
+            z = (points[idx] - center) / spread
+            r.update(
+                method="V",
+                weighted_sum=points[idx],
+                mu=center,
+                sigma=spread,
+                z=z,
+                score=round(max(0, 50 + 10 * z), 2) if raw else 0,
+            )
+            earned = [v * x["w"] for v, x in zip(bits, stats)]
+        total = r["score"]
         geo = round(
             total
             * sum(v for v, x in zip(earned, stats) if x["geo"])
@@ -179,10 +271,18 @@ def finish(c, t, u):
         raise ValueError("Testni faqat uni ochgan admin yakunlay oladi.")
     if e["finished"] is not None:
         raise ValueError("Bu test allaqachon yakunlangan.")
+    publish(c, t, u, e)
+
+
+def publish(c, t, u, e, revision=False):
     rows, stats = calculate(c, e)
+    mode = rows[0]["method"] if rows else "F"
+    if revision:
+        for row in rows:
+            row["revision"] = True
     c.execute(
-        "UPDATE pm_exam SET finished=?,stats=? WHERE tid=?",
-        (int(time.time()), json.dumps(stats), t),
+        "UPDATE pm_exam SET finished=COALESCE(finished,?),stats=?,mode=? WHERE tid=?",
+        (int(time.time()), json.dumps(stats), mode, t),
     )
     jobs = [(t, u, "admin", "{}")]
     for r in rows:
@@ -193,14 +293,58 @@ def finish(c, t, u):
     c.executemany("INSERT INTO pm_jobs(tid,uid,kind,payload) VALUES(?,?,?,?)", jobs)
 
 
+def revise(c, t, u, e):
+    if not e or not e["finished"] or e["owner"] != u or e["mode"] not in ("W", "R"):
+        raise ValueError(
+            "Faqat eski usulda yakunlangan o‘z testingizni yangilashingiz mumkin."
+        )
+    if c.execute(
+        "SELECT 1 FROM pm_jobs WHERE tid=? AND state='ready'", (t,)
+    ).fetchone():
+        raise ValueError("Avval eski yuborish navbati tugashini kuting.")
+    old = {
+        r[0]
+        for r in c.execute("SELECT uid FROM pm_jobs WHERE tid=? AND kind='text'", (t,))
+    }
+    current = {
+        r[0]
+        for r in c.execute(
+            "SELECT telegram_id FROM rt_submissions WHERE test_id=?", (t,)
+        )
+    }
+    if not old or current != old:
+        raise ValueError("Avvalgi ishtirokchilar ro‘yxati to‘liq saqlanmagan.")
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS pm_old_scores(tid INTEGER PRIMARY KEY, mode TEXT, stats TEXT, jobs TEXT)"
+    )
+    jobs = [dict(x) for x in c.execute("SELECT * FROM pm_jobs WHERE tid=?", (t,))]
+    c.execute(
+        "INSERT INTO pm_old_scores VALUES(?,?,?,?)",
+        (t, e["mode"], e["stats"], json.dumps(jobs)),
+    )
+    c.execute("DELETE FROM pm_jobs WHERE tid=?", (t,))
+    publish(c, t, u, e, True)
+
+
 def label(i):
     return i[:-1] + "." + i[-1].upper() if i[-1] in "ab" else i
 
 
 def notice(title, r):
+    method = {
+        "V": "Vaznli T-ball • sinov natijasi",
+        "T": "Rasch • guruh bo‘yicha standartlashtirilgan sinov bali",
+        "F": "Taxminiy ball • guruh bo‘yicha kalibrlash uchun ma’lumot yetarli emas",
+    }.get(r.get("method"), "Sinov bali")
+    revision = (
+        "♻️ Natija qayta hisoblandi. Oldingi sertifikat o‘rniga yangisini ishlating.\n"
+        if r.get("revision")
+        else ""
+    )
     return (
+        f"{revision}{method} • T-2\n"
         f"Assalomu alaykum, {r['first_name']} {r['last_name']}!\n\nYangi natijalar e’lon qilindi.\n"
-        f"{title} • Matematika\n• Umumiy ball: {r['score']:.2f} / 75\n• To‘g‘ri javoblar: {r['raw']} / 55\n"
+        f"{title} • Matematika\n• Umumiy ball: {r['score']:.2f}\n• To‘g‘ri javoblar: {r['raw']} / 55\n"
         f"• Daraja: {r['level']}   • O‘rin: {r['rank']}\nSinov natijasi saqlandi.\n"
         "🔔 https://t.me/Matematika_prime\nOmad tilaymiz!\nSizning javoblaringiz:\n"
         + "\n".join(
@@ -320,7 +464,7 @@ def screen(u, data):
             if nav:
                 keys.append(nav)
             return (
-                "🏆 Rasch imtihonlari\n/admin orqali Rasch test yarating. Kodni tarqatishdan oldin shu yerda testni oching.",
+                "🏆 Rasch imtihonlari • T-2\n/admin orqali Rasch test yarating. Kodni tarqatishdan oldin shu yerda testni oching.",
                 InlineKeyboardMarkup(keys) if keys else None,
             )
         test = c.execute("SELECT * FROM rt_tests WHERE id=?", (t,)).fetchone()
@@ -334,6 +478,8 @@ def screen(u, data):
             start(c, t, u, int(args[0]), args[1])
         elif act == "end":
             finish(c, t, u)
+        elif act == "revise":
+            revise(c, t, u, e)
         elif act == "retry" and e and e["finished"]:
             c.execute(
                 "UPDATE pm_jobs SET state='ready',tries=0,due=0 WHERE tid=? AND state='failed'",
@@ -344,14 +490,23 @@ def screen(u, data):
         count = c.execute(
             "SELECT count(*) FROM rt_submissions WHERE test_id=?", (t,)
         ).fetchone()[0]
-        msg = f"{title}  •  Kod {test['access_code']}\nTopshirganlar soni: {count}\n"
+        msg = f"{title}  •  T-2  •  Kod {test['access_code']}\nTopshirganlar soni: {count}\n"
         if not e and not count:
-            mask, mode = (int(args[0]), args[1]) if args else (0, "W")
+            mask, mode = (int(args[0]) if args else 0), (
+                "V" if len(args) > 1 and args[1] == "V" else "T"
+            )
             msg += "\nGeometriya savollarini belgilang. Qolganlari algebra. 36–45 da ikkala qism birga tanlanadi.\n"
             msg += (
-                "Kamroq yechilgan band ko‘proq ball beradi."
-                if mode == "W"
-                else "Rasch 1PL. Teng to‘g‘ri javoblar soni teng ball beradi."
+                "Vaznli T-ball • kamroq yechilgan band ko‘proq ulush beradi."
+                if mode == "V"
+                else "Rasch 1PL • teng to‘g‘ri javoblar soni teng ball beradi."
+            )
+            msg += "\n30 kishidan kam yoki ma’lumot yetarli bo‘lmasa, ikkala usulda ham teng qiyinlik taxmini ishlatiladi."
+            keys.append(
+                [
+                    button(("✓ " if mode == m else "") + txt, f"set:{t}:{mask}:{m}")
+                    for m, txt in [("T", "Rasch 1PL"), ("V", "Vaznli T-ball")]
+                ]
             )
             for i in range(0, 45, 5):
                 keys.append(
@@ -363,16 +518,28 @@ def screen(u, data):
                         for j in range(i, i + 5)
                     ]
                 )
-            keys.append(
-                [
-                    button(("● " if mode == m else "") + txt, f"set:{t}:{mask}:{m}")
-                    for m, txt in [("W", "Vaznli"), ("R", "Rasch 1PL")]
-                ]
-            )
             keys.append([button("▶ Testni ochish · 3 soat", f"open:{t}:{mask}:{mode}")])
         elif not e:
             msg += "Javoblar mavjud. Yangi test yarating."
         elif e["finished"]:
+            if e["mode"] in ("W", "R") and count:
+                if act == "preview":
+                    preview, _ = calculate(c, e)
+                    msg += "\n" + pdf.MODES[preview[0]["method"]] + "\n"
+                    previous = {uid:json.loads(payload)["score"] for uid,payload in c.execute(
+                        "SELECT uid,payload FROM pm_jobs WHERE tid=? AND kind='text'",(t,))}
+                    msg += "To‘g‘ri javoblar • eski ball → yangi ball\n"
+                    msg += "\n".join(
+                        f"{r['raw']}/55 • {previous.get(r['telegram_id'],'—')} → {r['score']:.2f} ({r['level']})" for r in preview[:10]
+                    )
+                    msg += f"\nTasdiqlasangiz, {count} ishtirokchiga yangi xabar va sertifikat, sizga yangilangan PDF yuboriladi."
+                    return msg, InlineKeyboardMarkup(
+                        [
+                            [button("Tasdiqlash va yuborish", f"revise:{t}")],
+                            [button("Bekor qilish", f"view:{t}")],
+                        ]
+                    )
+                keys.append([button("♻️ Qayta hisoblashni ko‘rish", f"preview:{t}")])
             msg += "\nYakunlandi. Xabar va PDFlar holati\n"
             for k, label_text in [
                 ("admin", "Admin PDF"),
@@ -389,7 +556,7 @@ def screen(u, data):
             keys.append([button("Xatolarni qayta yuborish", f"retry:{t}")])
         else:
             deadline = datetime.fromtimestamp(e["started"] + 10800, TZ)
-            msg += f"\n{pdf.MODES[e['mode']]}\nMuddat: {deadline:%d.%m.%Y %H:%M:%S} (Toshkent)\n"
+            msg += f"\n{pdf.MODES[e['mode']]} • kichik guruhda taxminiy\nMuddat: {deadline:%d.%m.%Y %H:%M:%S} (Toshkent)\n"
             msg += (
                 "Javoblar qabuli tugadi."
                 if expired(e)

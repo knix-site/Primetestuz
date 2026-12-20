@@ -7,7 +7,13 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.graphics.barcode import createBarcodeDrawing
 
-MODES = {"W": "Murakkablik bo‘yicha vaznli", "R": "Rasch 1PL"}
+MODES = {
+    "V": "Vaznli T-ball (sinov)",
+    "F": "Taxminiy • teng qiyinlik",
+    "T": "Rasch 1PL • guruh T-bali",
+    "W": "Murakkablik bo‘yicha vaznli",
+    "R": "Rasch 1PL",
+}
 for face, path in [("D", "DejaVuSans.ttf"), ("B", "dejavu-sans-bold.ttf")]:
     pdfmetrics.registerFont(TTFont(face, str(Path(__file__).with_name(path))))
 W, H = A4
@@ -142,7 +148,7 @@ def certificate(title, date, mode, r):
     cx = W / 2
     c.saveState()
     c.setBlendMode("Multiply")
-    c.drawImage(ImageReader(BytesIO(b64decode(PRIME_LOGO))), cx-65, H-154, 130, 130)
+    c.drawImage(ImageReader(BytesIO(b64decode(PRIME_LOGO))), cx - 65, H - 154, 130, 130)
     c.restoreState()
     txt(cx, 145, "PRIME TEST", 17, True, True)
     txt(cx, 163, "MATEMATIKA TEST PLATFORMASI", 12, True, True)
@@ -171,7 +177,7 @@ def certificate(title, date, mode, r):
         [
             ("Umumta’lim fani", "Matematika (O‘zbek)"),
             ("Umumiy to‘plagan bali", f"{r['score']:.2f}"),
-            ("Umumiy ballga nisbatan foiz ko‘rsatkichi", f"{r['pct']:.2f} %"),
+            ("65 ballga nisbatan foiz (ko‘pi bilan 100%)", f"{r['pct']:.2f} %"),
             ("Sertifikat darajasi", r["level"]),
         ]
     ):
@@ -194,7 +200,7 @@ def certificate(title, date, mode, r):
     txt(369, 659, "@Matematika_prime", 12, True)
     code = createBarcodeDrawing(
         "QR",
-        value=f"PRIME TEST | {title} | {r['code']} | {date} | {r['score']:.2f}/75 | {r['level']}",
+        value=f"PRIME TEST | {title} | {r['code']} | {date} | {r['score']:.2f} | {r['level']}",
         width=94,
         height=94,
     )
@@ -252,7 +258,7 @@ def report(title, date, mode, rows, stats):
                 "To‘g‘ri",
                 "To‘g‘ri %",
                 "b (logit)",
-                "Vazn",
+                "Vazn" if mode in ("W", "V") else "Xato",
             ]
         else:
             widths = [29, 171, 49, 58, 44, 45, 49, 49, 49]
@@ -294,8 +300,12 @@ def report(title, date, mode, rows, stats):
                     r["answered"],
                     r["correct"],
                     f"{100*r['correct']/len(rows):.1f}%",
-                    f"{r['b']:.2f}",
-                    f"{r['w']:.3f}" if mode == "W" else "—",
+                    f"{r['b']:.2f}" if mode != "F" else "—",
+                    (
+                        f"{r['w']:.3f}"
+                        if mode in ("W", "V")
+                        else r["answered"] - r["correct"]
+                    ),
                 ]
                 bg = "#EDF5FC" if j % 2 else "#F5F9FD"
             else:
@@ -307,8 +317,8 @@ def report(title, date, mode, rows, stats):
                     f"{r['score']:.2f}",
                     r["level"],
                     f"{r['pct']:.2f}%",
-                    f"{r['d1']:.2f}",
-                    f"{r['d2']:.2f}",
+                    f"{r['d1']:.2f}" if r["score"] >= 46 else "–",
+                    f"{r['d2']:.2f}" if r["score"] >= 46 else "–",
                 ]
                 bg = colors.get(r["level"], "#F0F3F7")
             line(155 + 22 * j, vals, bg)
