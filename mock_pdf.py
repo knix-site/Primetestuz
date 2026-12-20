@@ -186,10 +186,10 @@ def certificate(title, date, mode, r):
     rule(504)
     for j, (a, b) in enumerate(
         [
-            ("To‘g‘ri javoblar", f"{r['raw']} / 55"),
+            
             ("Algebra", f"{r['alg']:.2f}"),
             ("Geometriya", f"{r['geo']:.2f}"),
-            ("Baholash usuli", MODES[mode]),
+            
         ]
     ):
         txt(54, 530 + j * 23, a)
