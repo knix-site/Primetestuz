@@ -72,7 +72,7 @@ load_local_env()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = (os.getenv("DB_PATH", "").strip() or os.path.join(BASE_DIR, "app.db"))
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8504759124:AAEKJR81ES-FcNKlwlZH_XNgR6nU__8hGhI")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 BASE_SITE_URL = os.getenv("BASE_SITE_URL", "http://localhost:5000")
 TG_CHANNEL_URL = os.getenv("TG_CHANNEL_URL", "https://t.me/matematika_prime")
 YOUTUBE_URL = os.getenv("YOUTUBE_URL", "https://youtube.com/@matematika_prime")
@@ -95,7 +95,7 @@ START_CHOICE = 13
 TEST_CODE = 14
 
 app = Flask(__name__)
-app.secret_key = os.getenv("FLASK_SECRET", "change-me-please")
+app.secret_key = os.getenv("FLASK_SECRET") or secrets.token_hex(32)
 
 
 @app.context_processor
@@ -143,7 +143,7 @@ def region_keyboard() -> ReplyKeyboardMarkup:
 
 def start_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["Test yaratish", "Testda qatnashish"], ["🎯 Rasch test"]],
+        [["Test yaratish", "Testda qatnashish"], ["🎯 Rasch imtihoni"]],
         resize_keyboard=True,
         one_time_keyboard=True,
     )
@@ -1084,14 +1084,173 @@ async def _send_rasch_webapp(message, telegram_id: int, path: str, text: str, la
     await message.reply_text(f"{text}\nHavola: {link}")
 
 
+# Rasch imtihonlari. Hisoblash, hisobot va yuborish navbati prime_mock.py da.
+def _mock_module():
+    import sys
+    runner = sys.modules["__main__"]
+    if getattr(runner, "host", None) is sys.modules[__name__] and hasattr(runner, "screen"):
+        return runner
+    import prime_mock
+    return prime_mock
+
+
 async def _send_rasch_miniapp(message, telegram_id: int) -> None:
-    await _send_rasch_webapp(
-        message,
-        telegram_id,
-        "/rasch/",
-        "🎯 Rasch test mini ilovasini oching. Ichida test kodini kiritasiz va javoblar varaqasini to'ldirasiz.",
-        "🎯 Rasch testni ochish",
+    if not get_user_by_telegram_id(telegram_id):
+        await message.reply_text("Avval /start orqali ro‘yxatdan o‘ting.")
+        return
+    await message.reply_text(
+        "🎯 Rasch imtihoni\n\n35 ta tanlovli savol va 20 ta yozma band. "
+        "Imtihon admin ochgan vaqtdan 3 soat davom etadi. "
+        "Javoblaringizni muddat tugashidan oldin topshiring. "
+        "Admin yakunlagach, natija va PDF sertifikat shu chatga keladi.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔑 Test kodini kiritish", callback_data="prime:enter")],
+            [InlineKeyboardButton("📋 Mening natijalarim", callback_data="prime:mine")],
+        ]),
     )
+
+
+async def _rasch_panel(message, uid):
+    if not is_admin(uid) or message.chat_id != uid:
+        await message.reply_text("Faqat adminning shaxsiy chatida.")
+        return
+    await message.reply_text(
+        "🏆 Rasch imtihonlari\n\n1. Yangi test uchun javob kalitlarini kiriting.\n"
+        "2. Testlar ro‘yxatidan testni tanlang va geometriya savollarini belgilang.\n"
+        "3. Baholash usulini tanlab testni oching, so‘ng kodni tarqating.\n"
+        "4. Uch soat o‘tgach, «Testni yakunlash»ni bosing. Umumiy PDF shu chatga keladi.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("➕ Rasch test yaratish", callback_data="prime:new")],
+            [InlineKeyboardButton("📋 Testlarni ochish va yakunlash", callback_data="pm:list:0")],
+            [InlineKeyboardButton("✏️ Kalitlarni tahrirlash va arxiv", callback_data="prime:edit")],
+        ]),
+    )
+
+
+async def _rasch_menu_update(update, context):
+    from telegram.ext import ApplicationHandlerStop
+    uid, message = update.effective_user.id, update.effective_message
+    if update.effective_chat.id != uid:
+        await message.reply_text("Botning shaxsiy chatidan foydalaning.")
+    elif message.text in ("🎯 Rasch test", "🎯 Rasch imtihoni"):
+        await _send_rasch_miniapp(message, uid)
+    elif message.text == "🎯 Rasch test yaratish" and is_admin(uid):
+        await _rasch_create(message, uid)
+    else:
+        await _rasch_panel(message, uid)
+    raise ApplicationHandlerStop
+
+
+async def _rasch_create(message, uid):
+    await _send_rasch_webapp(
+        message, uid, "/rasch/admin/new",
+        "Kalitlarni saqlang. Keyin /mock orqali testni oching. Ochilmaguncha javoblar qabul qilinmaydi.",
+        "➕ Kalitlarni kiritish",
+    )
+
+
+async def _rasch_click(update, context):
+    from telegram.ext import ApplicationHandlerStop
+    q = update.callback_query
+    uid = update.effective_user.id
+    action = q.data.split(":", 1)[1]
+    if not q.message or q.message.chat_id != uid or (action in {"new", "edit"} and not is_admin(uid)):
+        await q.answer("Ruxsat yo‘q.", show_alert=True)
+        raise ApplicationHandlerStop
+    await q.answer()
+    if action == "new":
+        await _rasch_create(q.message, uid)
+    elif action == "edit":
+        await _send_rasch_webapp(q.message, uid, "/rasch/admin",
+            "Kalitlarni test ochilguncha o‘zgartiring. Yakuniy ball va reyting /mock orqali yuborilgan PDFda.",
+            "Kalitlar va arxiv")
+    elif action == "enter":
+        await _send_rasch_webapp(q.message, uid, "/rasch/",
+            "Admin e’lon qilgan kodni kiriting.", "🎯 Imtihonga kirish")
+    elif action == "mine":
+        import json
+        with rasch_test._db() as c:
+            rows = c.execute("""
+                SELECT t.id,t.title,j.payload FROM rt_submissions s
+                JOIN rt_tests t ON t.id=s.test_id JOIN pm_exam e ON e.tid=t.id
+                LEFT JOIN pm_jobs j ON j.tid=t.id AND j.uid=s.telegram_id AND j.kind='text'
+                WHERE s.telegram_id=? ORDER BY s.id DESC LIMIT 10
+            """, (uid,)).fetchall()
+        lines, buttons = [], []
+        for t, title, payload in rows:
+            if not payload:
+                lines.append(f"{title} • Javoblar saqlandi. Yakunlanishi kutilmoqda.")
+                continue
+            result = json.loads(payload)
+            lines.append(f"{title} • {result['score']:.2f} ball • {result['raw']}/55 • {result['level']}")
+            buttons.append([InlineKeyboardButton(f"📄 {title} sertifikati",callback_data=f"prime:pdf:{t}")])
+        await q.message.reply_text("\n".join(lines) or "Hali Rasch imtihoni topshirmagansiz.",
+            reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+    elif action.startswith("pdf:") and action[4:].isdigit():
+        tid = int(action[4:])
+        with rasch_test._db() as c:
+            own = c.execute("SELECT 1 FROM pm_jobs WHERE uid=? AND tid=? AND kind='pdf'",(uid,tid)).fetchone()
+        if own:
+            data = await asyncio.to_thread(_mock_module().prepare, (tid,uid,"pdf"))
+            await context.bot.send_document(chat_id=uid, document=data, filename=f"sertifikat-{tid}.pdf")
+        else:
+            await q.message.reply_text("Sizga tegishli sertifikat topilmadi.")
+    raise ApplicationHandlerStop
+
+
+def _exam_message(c, tid):
+    import time
+    row = c.execute("SELECT started,finished FROM pm_exam WHERE tid=?", (tid,)).fetchone()
+    if not row:
+        return "Test hali ochilmagan yoki arxivda. Admin ochganidan keyin kodni kiriting."
+    if row["finished"] or time.time() >= row["started"] + 10800:
+        return "Javoblar qabuli tugagan. Natijalarni botdagi «Mening natijalarim»dan ko‘ring."
+    return ""
+
+
+@app.before_request
+def _rasch_window():
+    if request.endpoint not in {"rasch_web.sheet","rasch_web.api_save","rasch_web.api_submit"}:
+        return
+    with rasch_test._db() as c:
+        reason = _exam_message(c,request.view_args["tid"])
+    if reason:
+        if request.endpoint == "rasch_web.sheet":
+            return ('<meta name="viewport" content="width=device-width,initial-scale=1">'
+                    '<p style="font:18px/1.5 system-ui;padding:24px">'+reason+'</p>',409)
+        return {"ok":False,"error":reason},409
+
+
+def _register_rasch_menu(application):
+    # prime_mock registers the list, scoring callbacks and queue exactly once.
+    application.add_handler(CommandHandler("mock", _rasch_menu_update), group=-6)
+    application.add_handler(MessageHandler(filters.Text([
+        "🎯 Rasch test","🎯 Rasch imtihoni","🏆 Rasch imtihonlari",
+        "🎯 Rasch testlarim","🎯 Rasch natijalari","🎯 Rasch test yaratish",
+    ]), _rasch_menu_update), group=-6)
+    application.add_handler(CallbackQueryHandler(_rasch_click, pattern=r"^prime:"), group=-6)
+    original_begin = rasch_test._begin_test
+
+    async def check_begin(update, context, code):
+        with rasch_test._db() as c:
+            row = c.execute("SELECT id FROM rt_tests WHERE access_code=?", (code.strip().upper(),)).fetchone()
+            msg = _exam_message(c,row[0]) if row else ""
+        if msg:
+            await update.effective_message.reply_text(msg)
+            return True
+        return await original_begin(update, context, code)
+
+    async def check_old_buttons(update, context):
+        from telegram.ext import ApplicationHandlerStop
+        q = update.callback_query
+        with rasch_test._db() as c:
+            msg = _exam_message(c,int(q.data.split(":")[1]))
+        if msg:
+            await q.answer(msg,show_alert=True)
+            raise ApplicationHandlerStop
+
+    rasch_test._begin_test = check_begin
+    application.add_handler(CallbackQueryHandler(check_old_buttons,pattern=r"^rt:[0-9]+:"),group=-6)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1282,7 +1441,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 def admin_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["🧪 Test yaratish", "🖼 Rasmli test yaratish"], ["📊 Natijalarni olish", "🗑 Test o'chirish"], ["🎯 Rasch test yaratish", "🎯 Rasch testlarim"], ["❌ Admin paneldan chiqish"]],
+        [["🧪 Test yaratish", "🖼 Rasmli test yaratish"], ["📊 Natijalarni olish", "🗑 Test o'chirish"], ["❌ Admin paneldan chiqish"]],
         resize_keyboard=True,
     )
 
@@ -1326,24 +1485,8 @@ async def admin_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         await update.message.reply_text("Qaysi testni o'chiramiz? Raqamini kiriting (masalan: 12) 🗑")
         return ADMIN_TEST_NUMBER
 
-    if text in {"🎯 rasch test yaratish", "rasch test yaratish"}:
-        await _send_rasch_webapp(
-            update.message,
-            update.effective_user.id,
-            "/rasch/admin/new",
-            "🎯 Rasch test yaratish: kalitlarni mini ilovada kiriting (matematik klaviatura bilan).",
-            "➕ Test yaratish",
-        )
-        return ADMIN_ACTION
-
-    if text in {"🎯 rasch testlarim", "🎯 rasch natijalari", "rasch testlarim", "rasch natijalari"}:
-        await _send_rasch_webapp(
-            update.message,
-            update.effective_user.id,
-            "/rasch/admin",
-            "🎯 Rasch testlar: kodlar, natijalar (Excel), kalitlarni tahrirlash va o'chirish.",
-            "📚 Rasch testlarim",
-        )
+    if "rasch" in text:
+        await _rasch_panel(update.message, update.effective_user.id)
         return ADMIN_ACTION
 
     if text in {"❌ admin paneldan chiqish", "admin paneldan chiqish"}:
@@ -1726,6 +1869,7 @@ def run_bot() -> None:
 
     application.add_handler(user_conv)
     application.add_handler(edit_conv)
+    _register_rasch_menu(application)
     rasch_test.register(
         application,
         db_conn=db_conn,
@@ -1756,62 +1900,18 @@ rasch_web.register(
 
 
 if __name__ == "__main__":
-    init_db()
+    # Also support python3 main.py without starting another bot.
+    import sys
+    sys.modules["main"] = sys.modules[__name__]
+    if not BOT_TOKEN:
+        raise SystemExit("Render Environment: BOT_TOKEN kiriting.")
+    import prime_mock
+    from waitress import serve
 
-    flask_thread = threading.Thread(target=run_flask, daemon=True)
-    flask_thread.start()
-
+    prime_mock.install()
+    threading.Thread(
+        target=serve, args=(app,),
+        kwargs={"host":"0.0.0.0","port":int(os.getenv("PORT","5000"))},
+        daemon=True,
+    ).start()
     run_bot()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
