@@ -177,7 +177,7 @@ def certificate(title, date, mode, r):
         [
             ("Umumta’lim fani", "Matematika (O‘zbek)"),
             ("Umumiy to‘plagan bali", f"{r['score']:.2f}"),
-            ("65 ballga nisbatan foiz (ko‘pi bilan 100%)", f"{r['pct']:.2f} %"),
+            ("Umumiy ballga nisbatan foiz ko'rsatkichi", f"{r['pct']:.2f} %"),
             ("Sertifikat darajasi", r["level"]),
         ]
     ):
