@@ -1100,7 +1100,7 @@ async def _send_rasch_miniapp(message, telegram_id: int) -> None:
         return
     await message.reply_text(
         "🎯 Rasch imtihoni\n\n35 ta tanlovli savol va 20 ta yozma band. "
-        "Imtihon admin ochgan vaqtdan 3 soat davom etadi. "
+        "Javoblar ko‘pi bilan 3 soat qabul qilinadi. Admin testni oldinroq yakunlashi mumkin. "
         "Javoblaringizni muddat tugashidan oldin topshiring. "
         "Admin yakunlagach, natija va PDF sertifikat shu chatga keladi.",
         reply_markup=InlineKeyboardMarkup([
@@ -1118,7 +1118,7 @@ async def _rasch_panel(message, uid):
         "🏆 Rasch imtihonlari\n\n1. Yangi test uchun javob kalitlarini kiriting.\n"
         "2. Testlar ro‘yxatidan testni tanlang va geometriya savollarini belgilang.\n"
         "3. Baholash usulini tanlab testni oching, so‘ng kodni tarqating.\n"
-        "4. Uch soat o‘tgach, «Testni yakunlash»ni bosing. Umumiy PDF shu chatga keladi.",
+        "4. Istalgan payt «Testni yakunlash»ni bosing. Umumiy PDF shu chatga keladi.",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("➕ Rasch test yaratish", callback_data="prime:new")],
             [InlineKeyboardButton("📋 Testlarni ochish va yakunlash", callback_data="pm:list:0")],

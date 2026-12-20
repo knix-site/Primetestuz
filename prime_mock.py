@@ -173,8 +173,12 @@ def calculate(c, e):
 
 def finish(c, t, u):
     e = exam(c, t)
-    if not e or e["owner"] != u or e["finished"] or not expired(e):
-        raise ValueError("Faqat test egasi 3 soatdan keyin bir marta yakunlay oladi.")
+    if not e:
+        raise ValueError("Test hali ochilmagan.")
+    if e["owner"] != u:
+        raise ValueError("Testni faqat uni ochgan admin yakunlay oladi.")
+    if e["finished"] is not None:
+        raise ValueError("Bu test allaqachon yakunlangan.")
     rows, stats = calculate(c, e)
     c.execute(
         "UPDATE pm_exam SET finished=?,stats=? WHERE tid=?",
@@ -389,7 +393,7 @@ def screen(u, data):
             msg += (
                 "Javoblar qabuli tugadi."
                 if expired(e)
-                else "Ochiq. Kodni ishtirokchilarga yuboring."
+                else "Ochiq. Testni istalgan payt yakunlashingiz mumkin. Shunda javoblar qabuli darhol yopiladi."
             )
             keys.append([button("🏁 Testni yakunlash", f"end:{t}")])
         keys.append([button("‹ Testlar", "list:0"), button("Yangilash", f"view:{t}")])

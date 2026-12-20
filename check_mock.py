@@ -40,10 +40,10 @@ def reject(uid):
         m.screen(uid, f"end:{t}")
     except ValueError:
         return
-    raise AssertionError("early/duplicate close")
+    raise AssertionError("unauthorized/duplicate close")
 
 
-reject(900)
+reject(901)
 url = f"/rasch/api/{t}/submit"
 for j in range(1, 84):
     key = host.save_user(
@@ -80,7 +80,7 @@ page = client.get(
 )
 assert b"if(res.pending)" in page.data, page.data[:200]
 with rt._db() as c:
-    c.execute("UPDATE pm_exam SET started=started-10801")
+    assert not m.expired(m.exam(c, t))
     r, s = m.calculate(c, dict(m.exam(c, t)) | {"mode": "R"})
     assert all(
         a["score"] >= b["score"]
@@ -88,9 +88,11 @@ with rt._db() as c:
             sorted(r, key=lambda x: -x["raw"]), sorted(r, key=lambda x: -x["raw"])[1:]
         )
     )
-assert client.post(url, json=data).status_code == 409
 reject(901)
-m.screen(900, f"end:{t}")
+msg, _ = m.screen(900, f"end:{t}")
+assert "Yakunlandi" in msg
+assert client.post(url, json=data).status_code == 409
+assert client.post(f"/rasch/api/{t}/save", json=data).status_code == 409
 reject(900)
 with rt._db() as c:
     assert c.execute("SELECT count(*) FROM pm_jobs").fetchone()[0] == 167
@@ -144,3 +146,12 @@ with rt._db() as c:
         == 167
     )
 print("OK: 83 users, 55 items, 167 simulated deliveries")
+
+with rt._db() as c:
+    late, _ = rt.create_test(c, "late", keys)
+    tid = late["id"]
+    m.start(c, tid, 900, 0, "R")
+    c.execute("UPDATE pm_exam SET started=started-10801 WHERE tid=?", (tid,))
+assert client.post(f"/rasch/api/{tid}/submit", json=dict(data,tc=late["access_code"])).status_code == 409
+assert "Yakunlandi" in m.screen(900,f"end:{tid}")[0]
+print("OK: early close, deadline, late close, owner and duplicate guards")
