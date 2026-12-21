@@ -220,127 +220,98 @@ def certificate(title, date, mode, r):
 
 
 def report(title, date, mode, rows, stats):
+    """Draw the participant list. Keep the existing bot callback signature."""
     out = BytesIO()
     c = Canvas(out, pagesize=A4)
     c.setTitle(title + " • Test natijalari")
-    pages = [(False, rows[i : i + 28]) for i in range(0, len(rows), 28)] or [
-        (False, [])
-    ]
-    pages += [(True, stats[i : i + 28]) for i in range(0, len(stats), 28)]
-    colors = {
-        "A+": "#BDF6CC",
-        "A": "#E0F6D1",
-        "B+": "#D1E5FC",
-        "B": "#E4EEFF",
-        "C+": "#FFF2CB",
-        "C": "#FFF6E6",
-    }
-    for p, (detail, data) in enumerate(pages, 1):
-        write(c, 26, 33, "PRIME TEST     /     MATEMATIKA", 9, "B", blue)
-        write(c, 503, 33, date, 9, "D", muted)
-        heading = "Savollar tahlili" if detail else "Test natijalari"
-        write(c, W / 2, 70, title + "   •   " + heading, 20, "B", blue, True)
-        write(c, W / 2, 91, "@Matematika_prime", 10, "D", muted, True)
-        write(
-            c,
-            26,
-            119,
-            f"Jami ishtirokchilar  {len(rows)}     /     {MODES[mode]}     /     55 band",
-            10,
-            "B",
-        )
-        if detail:
-            widths = [53, 103, 75, 75, 72, 83, 82]
-            cols = [
-                "Savol",
-                "Bo‘lim",
-                "Javob",
-                "To‘g‘ri",
-                "To‘g‘ri %",
-                "b (logit)",
-                "Vazn" if mode in ("W", "V") else "Xato",
-            ]
-        else:
-            widths = [29, 171, 49, 58, 44, 45, 49, 49, 49]
-            cols = [
-                "O‘rin",
-                "Ism Familiya (hudud)",
-                "Algebra",
-                "Geometriya",
-                "Ball",
-                "Daraja",
-                "Foiz",
-                "DTM 1",
-                "DTM 2",
-            ]
+    c.setAuthor("Matematika Prime")
+    columns = ("O‘rin", "Ism Familiya (hudud)", "Algebra", "Geometriya",
+               "Ball", "Daraja", "Foiz")
+    widths = (28.8, 171.15, 49.1, 57.96, 44.04, 45.03, 49.08)
+    width = sum(widths)
+    left = (W - width) / 2
+    row_min = 26.28
+    size = 8.52
+    leading = 10.6
+    bottom = H - 54
 
-        def line(y, vals, fill, header=False):
-            x = 26
-            for j, (w, s) in enumerate(zip(widths, vals)):
-                box(c, x, y, w - 0.5, 21.5, fill)
-                write(
-                    c,
-                    x + (5 if j == 1 else w / 2),
-                    y + 14,
-                    s,
-                    8 if header else 8.5,
-                    "B" if header or j in (4, 5) else "D",
-                    white if header else ink,
-                    j != 1,
-                    w - 6,
-                )
-                x += w
+    def heading():
+        # The channel name is a real Telegram link in every page header.
+        x, y = 157.94, 64.2
+        channel = "@matematika_prime"
+        for part in ("Bu mock test ", channel, " telegram kanalida olindi!"):
+            end = x + pdfmetrics.stringWidth(part, "Times-Roman", 9.96)
+            color = "#AFCDD5" if part == channel else "#000000"
+            write(c, x, y, part, 9.96, "Times-Roman", color)
+            if part == channel:
+                c.setStrokeColor(HexColor(color))
+                c.setLineWidth(0.48)
+                c.line(x, H - y - 1.32, end, H - y - 1.32)
+                c.linkURL("https://t.me/matematika_prime",
+                          (x, H - y - 3, end, H - y + 10), relative=0)
+            x = end
+        top = 93.26
+        box(c, left, top, width, row_min, "#000000")
+        x = left
+        for i, (label, w) in enumerate(zip(columns, widths)):
+            write(c, x + (5.28 if i == 1 else w / 2), top + 15.72, label,
+                  8.04, "Times-Bold", white, i != 1, w - 5)
+            x += w
+        return top + row_min
 
-        line(133, cols, blue, True)
-        for j, r in enumerate(data):
-            if detail:
-                vals = [
-                    r["item"],
-                    "Geometriya" if r["geo"] else "Algebra",
-                    r["answered"],
-                    r["correct"],
-                    f"{100*r['correct']/len(rows):.1f}%",
-                    f"{r['b']:.2f}" if mode != "F" else "—",
-                    (
-                        f"{r['w']:.3f}"
-                        if mode in ("W", "V")
-                        else r["answered"] - r["correct"]
-                    ),
-                ]
-                bg = "#EDF5FC" if j % 2 else "#F5F9FD"
+    def participant(r):
+        name = " ".join(f"{r['first_name']} {r['last_name']}".split())
+        region = " ".join(str(r["region"] or "").split())
+        if region:
+            name += f" ({region})"
+        face = "Times-Roman"
+        try:
+            name.encode("cp1252")
+        except UnicodeEncodeError:
+            face = "D"  # Cyrillic and Uzbek letters outside WinAnsi.
+        limit = widths[1] - 10.56
+        lines, current = [], ""
+        for word in name.split():
+            part = (current + " " + word).strip()
+            if pdfmetrics.stringWidth(part, face, size) <= limit:
+                current = part
+                continue
+            if current:
+                lines.append(current)
+            current = ""
+            for char in word:
+                if pdfmetrics.stringWidth(current + char, face, size) > limit:
+                    lines.append(current)
+                    current = ""
+                current += char
+        return face, lines + [current]
+
+    y = heading()
+    if not rows:
+        write(c, W / 2, y + 16, "Hech kim javob topshirmagan.", size,
+              "Times-Roman", ink, True)
+    for index, r in enumerate(rows):
+        face, lines = participant(r)
+        height = max(row_min, 7 + len(lines) * leading)
+        if y + height > bottom:
+            c.showPage()
+            y = heading()
+        if index % 2 == 0:
+            box(c, left, y, width, height, "#F0F3F7")
+        baseline = y + height / 2 + 2.70
+        x = left
+        values = (r["rank"], None, f"{r['alg']:.2f}", f"{r['geo']:.2f}",
+                  f"{r['score']:.2f}", r["level"], f"{r['pct']:.2f}%")
+        for i, (value, w) in enumerate(zip(values, widths)):
+            if i == 1:
+                first = baseline - (len(lines) - 1) * leading / 2
+                for j, part in enumerate(lines):
+                    write(c, x + 5.28, first + j * leading, part, size, face,
+                          ink, False, w - 10.56)
             else:
-                vals = [
-                    r["rank"],
-                    f"{r['first_name']} {r['last_name']} ({r['region']})",
-                    f"{r['alg']:.2f}",
-                    f"{r['geo']:.2f}",
-                    f"{r['score']:.2f}",
-                    r["level"],
-                    f"{r['pct']:.2f}%",
-                    f"{r['d1']:.2f}" if r["score"] >= 46 else "–",
-                    f"{r['d2']:.2f}" if r["score"] >= 46 else "–",
-                ]
-                bg = colors.get(r["level"], "#F0F3F7")
-            line(155 + 22 * j, vals, bg)
-        if not data:
-            write(c, 35, 190, "Hech kim javob topshirmagan.")
-        note = (
-            "To‘g‘ri % barcha ishtirokchilarga nisbatan. b oshsa, band qiyinroq."
-            if detail
-            else "Foiz = ball / 65, ko‘pi bilan 100%. DTM ustunlari taxminiy."
-        )
-        write(c, 26, 793, note, 8.5, "D", muted)
-        write(
-            c,
-            26,
-            811,
-            "Sinov bahosi. Rasmiy natija hisoblanmaydi."
-            + (" Guruh kichik, baho beqaror." if len(rows) < 30 else ""),
-            8.5,
-            "D",
-            muted,
-        )
-        write(c, 533, 811, f"{p} / {len(pages)}", 9, "B", blue)
-        c.showPage()
+                font = "Times-Bold" if i in (4, 5) else "Times-Roman"
+                write(c, x + w / 2, baseline, value, size, font, ink, True, w - 5)
+            x += w
+        y += height
     c.save()
     return out.getvalue()
