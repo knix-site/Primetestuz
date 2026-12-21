@@ -22,10 +22,13 @@ MENU = "🏆 Rasch imtihonlari"
 WAIT = "Javoblar saqlandi. Admin testni yakunlagach, natija va PDF sertifikat bot orqali keladi."
 LOCK = "Imtihon ochilgan. Kalit va test himoyalangan."
 
-# Existing fixed scale, also used if standardization is undefined.
+# Fixed scale for the legacy modes only.
 SCALE_CENTER, SCALE_UNIT, SCALE_MAX = 50.0, 12.5, 75.0
 METHOD_LABELS = {
     "M": "BMBA formulasi • Rasch 1PL • guruh bo‘yicha sinov bali",
+    "MN": "Bitta ishtirokchi yoki hammaning to‘g‘ri javoblari soni teng. T-ball va daraja hisoblanmadi.",
+    "MX": "Savol qiyinligini hisoblashda barqaror yechim topilmadi. T-ball va daraja hisoblanmadi.",
+    # Keep historical messages readable on delivery retries.
     "ME": "BMBA formulasi • taxminiy sinov bali, savollar teng qiyinlikda",
     "MF": "Guruhda farq yo‘q yoki qatnashchi bitta. Taxminiy ball (0–75), Z hisoblanmadi.",
 }
@@ -107,6 +110,10 @@ def score_matrix(matrix, mode="T"):
     if any(len(row) != width or any(x not in (0, 1) for x in row) for row in matrix):
         raise ValueError("55 ta bandning to‘liq javoblari kerak.")
     totals = [sum(row) for row in matrix]
+    if not totals:
+        return [0.0] * width, {}
+    if mode == "M":
+        return _bmba_scores(matrix, totals)
     # A local guardrail for practice groups, not an agency threshold.
     eligible = (
         n >= 30 and len(set(totals)) >= 3 and sum(0 < k < width for k in totals) >= 10
@@ -163,12 +170,78 @@ def score_matrix(matrix, mode="T"):
             method="T" if eligible else "F",
             n=n,
         )
-    if mode == "M" and totals:
-        standardize_rasch(table, totals, calibrated=eligible)
     return bs, table
 
 
-def standardize_rasch(table, totals, *, calibrated):
+def _solve_information(matrix, rhs):
+    """Solve a positive definite system in place. At most one row per item."""
+    size = len(rhs)
+    for j, pivot in enumerate(matrix):
+        for i in range(j + 1, size):
+            row = matrix[i]
+            factor = row[j] / pivot[j]
+            for k in range(j + 1, size):
+                row[k] -= factor * pivot[k]
+            rhs[i] -= factor * rhs[j]
+    for i in reversed(range(size)):
+        row = matrix[i]
+        rhs[i] = (rhs[i] - sum(row[j] * rhs[j] for j in range(i + 1, size))) / row[i]
+    return rhs
+
+
+def _bmba_scores(matrix, totals):
+    """Fit the same regularized Rasch model at every group size."""
+    from collections import Counter
+    from math import exp
+    from statistics import fmean
+
+    counts = Counter(totals)
+    n = len(totals)
+    observed = list(map(sum, zip(*matrix)))
+    width = len(observed)
+    bs = [0.0] * width
+    ridge = 0.25  # keeps all-right and all-wrong item estimates finite
+    for _ in range(80):
+        ability = {k: theta(k, bs) for k in counts}
+        gradient = [-correct - ridge * b for correct, b in zip(observed, bs)]
+        info = [[0.0] * width for _ in bs]
+        for i in range(width):
+            info[i][i] = ridge
+        # Profile Newton step: eliminate the person parameters. The off-diagonal
+        # terms account for the change in theta when item difficulties move.
+        for k, count in counts.items():
+            probs = [1 / (1 + exp(b - ability[k])) for b in bs]
+            weights = [p * (1 - p) for p in probs]
+            denom = sum(weights)
+            for i, weight in enumerate(weights):
+                gradient[i] += count * probs[i]
+                row = info[i]
+                row[i] += count * weight
+                factor = count * weight / denom
+                for j, other in enumerate(weights):
+                    row[j] -= factor * other
+        # Identify the origin by keeping mean item difficulty at zero.
+        center = fmean(gradient)
+        delta = _solve_information(info, [g - center for g in gradient])
+        largest = max(map(abs, delta))
+        if largest < 1e-6:
+            table = {k: dict(n=n, theta=value) for k, value in ability.items()}
+            standardize_rasch(table, totals)
+            return bs, table
+        scale = min(1.0, 1.0 / largest)
+        updated = [b + scale * step for b, step in zip(bs, delta)]
+        avg = fmean(updated)
+        bs = [x - avg for x in updated]
+
+    # Never substitute a simpler scoring method if the numerical fit fails.
+    return [None] * width, {
+        k: dict(n=n, calibrated=False, theta=None, mu=None, sigma=None,
+                z=None, t_score=None, score=None, method="MX")
+        for k in counts
+    }
+
+
+def standardize_rasch(table, totals):
     """Apply the published Z and T transformation to this mock exam only.
 
     https://api-portal.gov.uz/uploads/165/2025/04/28/f53977fc-ca3e-a802-d526-5d8c56df946b_media_.pdf
@@ -181,17 +254,17 @@ def standardize_rasch(table, totals, *, calibrated):
     mu = fmean(abilities)
     sigma = pstdev(abilities, mu)
     for k, row in table.items():
-        row.update(mu=mu, sigma=sigma, calibrated=calibrated)
+        row.update(mu=mu, sigma=sigma, calibrated=True)
         if sigma <= 1e-8:
-            # No relative estimate exists. Keep the labelled fixed-scale fallback.
-            row.update(method="MF", z=None, t_score=None)
+            # An observed total is available, but a group Z score is undefined.
+            row.update(method="MN", z=None, t_score=None, score=None)
             continue
         z = (row["theta"] - mu) / sigma
         t_score = 50.0 + 10.0 * z
         # Preserve the unrounded T for audit. As elsewhere in PRIME TEST,
         # zero correct earns zero, and the displayed score cannot be negative.
         row.update(
-            method="M" if calibrated else "ME",
+            method="M",
             z=z, t_score=t_score,
             score=round(max(0.0, t_score), 2) if k else 0.0,
         )
@@ -275,6 +348,16 @@ def calculate(c, e):
             )
             earned = [v * x["w"] for v, x in zip(bits, stats)]
         total = r["score"]
+        for field in ("first_name", "last_name", "region"):
+            r[field] = " ".join((r[field] or "—").split())[:100]
+        r.update(raw=raw, bits=bits, code=secrets.token_hex(8).upper())
+        if total is None:
+            # Only observed counts and accuracy are meaningful for this sitting.
+            geo_count = sum(k for k, x in zip(bits, stats) if x["geo"])
+            r.update(geo=geo_count, alg=raw - geo_count, level="—",
+                     pct=100 * raw / len(bits), d1=None, d2=None, rank="—")
+            rows.append(r)
+            continue
         geo = round(
             total
             * sum(v for v, x in zip(earned, stats) if x["geo"])
@@ -282,21 +365,17 @@ def calculate(c, e):
             2,
         )
         ratio = min(1, total / 65)
-        for field in ("first_name", "last_name", "region"):
-            r[field] = " ".join((r[field] or "—").split())[:100]
         r.update(
-            raw=raw,
-            bits=bits,
-            score=total,
             geo=geo,
             alg=round(total - geo, 2),
             level=grade(total),
             pct=100 * ratio,
             d1=11 + 93 * ratio if total >= 46 else 0,
             d2=11 + 63 * ratio if total >= 46 else 0,
-            code=secrets.token_hex(8).upper(),
         )
         rows.append(r)
+    if rows[0]["score"] is None:
+        return rows, stats
     rows.sort(key=lambda r: -r["score"])
     for j, r in enumerate(rows):
         r["rank"] = (
@@ -385,11 +464,16 @@ def notice(title, r):
         else ""
     )
     tag = "" if r.get("method") in METHOD_LABELS else " • T-2"
+    result = (
+        f"• To‘g‘ri javoblar: {r['raw']} / 55 ({r['pct']:.2f}%)\n"
+        if r["score"] is None else
+        f"• Umumiy ball: {r['score']:.2f}\n• To‘g‘ri javoblar: {r['raw']} / 55\n"
+        f"• Daraja: {r['level']}   • O‘rin: {r['rank']}\n"
+    )
     return (
         f"{revision}{method}{tag}\n"
         f"Assalomu alaykum, {r['first_name']} {r['last_name']}!\n\nYangi natijalar e’lon qilindi.\n"
-        f"{title} • Matematika\n• Umumiy ball: {r['score']:.2f}\n• To‘g‘ri javoblar: {r['raw']} / 55\n"
-        f"• Daraja: {r['level']}   • O‘rin: {r['rank']}\nSinov natijasi saqlandi.\n"
+        f"{title} • Matematika\n{result}Sinov natijasi saqlandi.\n"
         "🔔 https://t.me/Matematika_prime\nOmad tilaymiz!\nSizning javoblaringiz:\n"
         + "\n".join(
             f"• Savol {label(i)}: {'✅' if ok else '❌'}"
@@ -546,8 +630,9 @@ def screen(u, data):
                     "BMBA formulasi (sinov) • Rasch 1PL\n"
                     "Ball = 50 + 10 × Z. Qobiliyat shu test guruhi bo‘yicha standartlashtiriladi. "
                     "Bu rasmiy BMBA natijasi emas.\n"
-                    "30 kishidan kam yoki ma’lumot yetarli bo‘lmasa, savollar teng qiyinlikda olinadi. "
-                    "Natijalar bir xil bo‘lsa, taxminiy 0–75 ball beriladi."
+                    "Savol qiyinligi har qanday guruhda javoblardan hisoblanadi. "
+                    "Bitta ishtirokchi bo‘lsa yoki to‘g‘ri javoblar soni hammada teng bo‘lsa, "
+                    "faqat to‘g‘ri javoblar soni va foizi beriladi."
                 )
             else:
                 msg += (
@@ -616,7 +701,8 @@ def screen(u, data):
             keys.append([button("Xatolarni qayta yuborish", f"retry:{t}")])
         else:
             deadline = datetime.fromtimestamp(e["started"] + 10800, TZ)
-            msg += f"\n{pdf.MODES[e['mode']]} • kichik guruhda taxminiy\nMuddat: {deadline:%d.%m.%Y %H:%M:%S} (Toshkent)\n"
+            hint = "" if e["mode"] == "M" else " • kichik guruhda taxminiy"
+            msg += f"\n{pdf.MODES[e['mode']]}{hint}\nMuddat: {deadline:%d.%m.%Y %H:%M:%S} (Toshkent)\n"
             msg += (
                 "Javoblar qabuli tugadi."
                 if expired(e)

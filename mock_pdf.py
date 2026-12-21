@@ -173,12 +173,15 @@ def certificate(title, date, mode, r):
     c.setLineWidth(0.7)
     c.rect(470, H - 376, 69, 88)
     rule(388)
+    scored = r["score"] is not None
+    result = f"{r['score']:.2f}" if scored else f"{r['raw']} / {len(r['bits'])}"
     for j, (a, b) in enumerate(
         [
             ("Umumta’lim fani", "Matematika (O‘zbek)"),
-            ("Umumiy to‘plagan bali", f"{r['score']:.2f}"),
-            ("Umumiy ballga nisbatan foiz ko'rsatkichi", f"{r['pct']:.2f} %"),
-            ("Sertifikat darajasi", r["level"]),
+            ("Umumiy to‘plagan bali" if scored else "To‘g‘ri javoblar", result),
+            ("Umumiy ballga nisbatan foiz ko'rsatkichi" if scored else
+             "To‘g‘ri javoblar ulushi", f"{r['pct']:.2f} %"),
+            ("Sertifikat darajasi", r["level"] if scored else "Hisoblanmadi"),
         ]
     ):
         txt(53, 413 + j * 25, a, 13)
@@ -187,8 +190,8 @@ def certificate(title, date, mode, r):
     for j, (a, b) in enumerate(
         [
             
-            ("Algebra", f"{r['alg']:.2f}"),
-            ("Geometriya", f"{r['geo']:.2f}"),
+            ("Algebra", f"{r['alg']:.2f}" if scored else f"{r['alg']} ta to‘g‘ri"),
+            ("Geometriya", f"{r['geo']:.2f}" if scored else f"{r['geo']} ta to‘g‘ri"),
             
         ]
     ):
@@ -200,7 +203,7 @@ def certificate(title, date, mode, r):
     txt(369, 659, "@Matematika_prime", 12, True)
     code = createBarcodeDrawing(
         "QR",
-        value=f"PRIME TEST | {title} | {r['code']} | {date} | {r['score']:.2f} | {r['level']}",
+        value=f"PRIME TEST | {title} | {r['code']} | {date} | {result} | {r['level']}",
         width=94,
         height=94,
     )
@@ -225,8 +228,9 @@ def report(title, date, mode, rows, stats):
     c = Canvas(out, pagesize=A4)
     c.setTitle(title + " • Test natijalari")
     c.setAuthor("Matematika Prime")
+    scored = not rows or rows[0]["score"] is not None
     columns = ("O‘rin", "Ism Familiya (hudud)", "Algebra", "Geometriya",
-               "Ball", "Daraja", "Foiz")
+               "Ball" if scored else "To‘g‘ri", "Daraja", "Foiz")
     widths = (28.8, 171.15, 49.1, 57.96, 44.04, 45.03, 49.08)
     width = sum(widths)
     left = (W - width) / 2
@@ -300,8 +304,10 @@ def report(title, date, mode, rows, stats):
             box(c, left, y, width, height, "#F0F3F7")
         baseline = y + height / 2 + 2.70
         x = left
-        values = (r["rank"], None, f"{r['alg']:.2f}", f"{r['geo']:.2f}",
-                  f"{r['score']:.2f}", r["level"], f"{r['pct']:.2f}%")
+        values = (r["rank"], None, f"{r['alg']:.2f}" if scored else str(r["alg"]),
+                  f"{r['geo']:.2f}" if scored else str(r["geo"]),
+                  f"{r['score']:.2f}" if scored else f"{r['raw']}/{len(r['bits'])}",
+                  r["level"], f"{r['pct']:.2f}%")
         for i, (value, w) in enumerate(zip(values, widths)):
             if i == 1:
                 first = baseline - (len(lines) - 1) * leading / 2
