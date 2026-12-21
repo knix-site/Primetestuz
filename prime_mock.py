@@ -22,10 +22,15 @@ MENU = "🏆 Rasch imtihonlari"
 WAIT = "Javoblar saqlandi. Admin testni yakunlagach, natija va PDF sertifikat bot orqali keladi."
 LOCK = "Imtihon ochilgan. Kalit va test himoyalangan."
 
-# Rasch balining qotirilgan shkalasi: ball = 50 + 12.5 * theta, 0..75 oralig'ida.
-# theta savollarning o'rtacha qiyinligiga (0 logit) nisbatan o'lchanadi. Shuning uchun
-# ball guruhning kuchiga bog'liq emas: kuchli guruh yuqori, kuchsiz guruh past ball oladi.
+# Existing fixed scale, also used if standardization is undefined.
 SCALE_CENTER, SCALE_UNIT, SCALE_MAX = 50.0, 12.5, 75.0
+METHOD_LABELS = {
+    "M": "BMBA formulasi • Rasch 1PL • guruh bo‘yicha sinov bali",
+    "ME": "BMBA formulasi • taxminiy sinov bali, savollar teng qiyinlikda",
+    "MF": "Guruhda farq yo‘q yoki qatnashchi bitta. Taxminiy ball (0–75), Z hisoblanmadi.",
+}
+# Older PDF templates look up mode names here. No template change required.
+pdf.MODES.update(METHOD_LABELS)
 
 
 def init():
@@ -62,7 +67,7 @@ def expired(e):
 
 
 def start(c, t, u, geo, mode):
-    if mode not in ("W", "R", "T", "V") or not 0 <= geo < 2**45:
+    if mode not in ("W", "R", "T", "V", "M") or not 0 <= geo < 2**45:
         raise ValueError("Tanlov xato.")
     if (
         exam(c, t)
@@ -71,7 +76,7 @@ def start(c, t, u, geo, mode):
         raise ValueError("Faqat yangi, javob kelmagan testni ochish mumkin.")
     c.execute(
         "INSERT INTO pm_exam VALUES (?,?,?,?,?,NULL,NULL)",
-        (t, u, int(time.time()), geo, "V" if mode == "V" else "T"),
+        (t, u, int(time.time()), geo, mode if mode in ("M", "V") else "T"),
     )
 
 
@@ -93,7 +98,7 @@ def grade(x):
     )
 
 
-def score_matrix(matrix):
+def score_matrix(matrix, mode="T"):
     """Return item logits and a raw-score lookup for one complete common form."""
     from math import exp
     from statistics import fmean, stdev
@@ -147,7 +152,7 @@ def score_matrix(matrix):
     table = {}
     for k, value in values.items():
         z = (value - mean) / sd
-        # Qotirilgan Rasch shkalasi. z faqat ma'lumot uchun (guruh ichidagi o'rin).
+        # The legacy fixed scale is unchanged for earlier tests.
         score = min(SCALE_MAX, max(0.0, SCALE_CENTER + SCALE_UNIT * value)) if k else 0
         table[k] = dict(
             theta=value,
@@ -158,7 +163,38 @@ def score_matrix(matrix):
             method="T" if eligible else "F",
             n=n,
         )
+    if mode == "M" and totals:
+        standardize_rasch(table, totals, calibrated=eligible)
     return bs, table
+
+
+def standardize_rasch(table, totals, *, calibrated):
+    """Apply the published Z and T transformation to this mock exam only.
+
+    https://api-portal.gov.uz/uploads/165/2025/04/28/f53977fc-ca3e-a802-d526-5d8c56df946b_media_.pdf
+    The reference population is all submissions in this sitting, with repeats
+    of identical raw totals included. These are not the agency's norms.
+    """
+    from statistics import fmean, pstdev
+
+    abilities = [table[k]["theta"] for k in totals]
+    mu = fmean(abilities)
+    sigma = pstdev(abilities, mu)
+    for k, row in table.items():
+        row.update(mu=mu, sigma=sigma, calibrated=calibrated)
+        if sigma <= 1e-8:
+            # No relative estimate exists. Keep the labelled fixed-scale fallback.
+            row.update(method="MF", z=None, t_score=None)
+            continue
+        z = (row["theta"] - mu) / sigma
+        t_score = 50.0 + 10.0 * z
+        # Preserve the unrounded T for audit. As elsewhere in PRIME TEST,
+        # zero correct earns zero, and the displayed score cannot be negative.
+        row.update(
+            method="M" if calibrated else "ME",
+            z=z, t_score=t_score,
+            score=round(max(0.0, t_score), 2) if k else 0.0,
+        )
 
 
 def theta(raw, bs):
@@ -197,7 +233,7 @@ def calculate(c, e):
     if not n:
         return [], []
     matrix = [[v[i][1] for i in rt.ITEMS] for v in answers.values()]
-    bs, table = score_matrix(matrix)
+    bs, table = score_matrix(matrix, e["mode"])
     stats = []
     for j, i in enumerate(rt.ITEMS):
         k = sum(row[j] for row in matrix)
@@ -282,7 +318,7 @@ def finish(c, t, u):
 
 def publish(c, t, u, e, revision=False):
     rows, stats = calculate(c, e)
-    mode = rows[0]["method"] if rows else "F"
+    mode = rows[0]["method"] if rows else ("M" if e["mode"] == "M" else "F")
     if revision:
         for row in rows:
             row["revision"] = True
@@ -338,6 +374,7 @@ def label(i):
 
 def notice(title, r):
     method = {
+        **METHOD_LABELS,
         "V": "Vaznli T-ball • sinov natijasi",
         "T": "Rasch 1PL • qotirilgan shkala (0–75) • sinov bali",
         "F": "Taxminiy ball • guruh bo‘yicha kalibrlash uchun ma’lumot yetarli emas",
@@ -347,8 +384,9 @@ def notice(title, r):
         if r.get("revision")
         else ""
     )
+    tag = "" if r.get("method") in METHOD_LABELS else " • T-2"
     return (
-        f"{revision}{method} • T-2\n"
+        f"{revision}{method}{tag}\n"
         f"Assalomu alaykum, {r['first_name']} {r['last_name']}!\n\nYangi natijalar e’lon qilindi.\n"
         f"{title} • Matematika\n• Umumiy ball: {r['score']:.2f}\n• To‘g‘ri javoblar: {r['raw']} / 55\n"
         f"• Daraja: {r['level']}   • O‘rin: {r['rank']}\nSinov natijasi saqlandi.\n"
@@ -470,7 +508,7 @@ def screen(u, data):
             if nav:
                 keys.append(nav)
             return (
-                "🏆 Rasch imtihonlari • T-2\n/admin orqali Rasch test yarating. Kodni tarqatishdan oldin shu yerda testni oching.",
+                "🏆 Rasch imtihonlari\n/admin orqali Rasch test yarating. Kodni tarqatishdan oldin shu yerda baholash usulini tanlang va testni oching.",
                 InlineKeyboardMarkup(keys) if keys else None,
             )
         test = c.execute("SELECT * FROM rt_tests WHERE id=?", (t,)).fetchone()
@@ -496,18 +534,32 @@ def screen(u, data):
         count = c.execute(
             "SELECT count(*) FROM rt_submissions WHERE test_id=?", (t,)
         ).fetchone()[0]
-        msg = f"{title}  •  T-2  •  Kod {test['access_code']}\nTopshirganlar soni: {count}\n"
+        msg = f"{title}  •  Kod {test['access_code']}\nTopshirganlar soni: {count}\n"
+        refresh = f"view:{t}"
         if not e and not count:
-            mask, mode = (int(args[0]) if args else 0), (
-                "V" if len(args) > 1 and args[1] == "V" else "T"
-            )
+            mask = int(args[0]) if args else 0
+            mode = args[1] if len(args) > 1 and args[1] in ("M", "V") else "T"
+            refresh = f"set:{t}:{mask}:{mode}"
             msg += "\nGeometriya savollarini belgilang. Qolganlari algebra. 36–45 da ikkala qism birga tanlanadi.\n"
-            msg += (
-                "Vaznli T-ball • kamroq yechilgan band ko‘proq ulush beradi."
-                if mode == "V"
-                else "Rasch 1PL • teng to‘g‘ri javoblar soni teng ball beradi. Ball guruhga bog‘liq emas: 50 + 12.5·θ, 0–75."
-            )
-            msg += "\n30 kishidan kam yoki ma’lumot yetarli bo‘lmasa, ikkala usulda ham teng qiyinlik taxmini ishlatiladi."
+            if mode == "M":
+                msg += (
+                    "BMBA formulasi (sinov) • Rasch 1PL\n"
+                    "Ball = 50 + 10 × Z. Qobiliyat shu test guruhi bo‘yicha standartlashtiriladi. "
+                    "Bu rasmiy BMBA natijasi emas.\n"
+                    "30 kishidan kam yoki ma’lumot yetarli bo‘lmasa, savollar teng qiyinlikda olinadi. "
+                    "Natijalar bir xil bo‘lsa, taxminiy 0–75 ball beriladi."
+                )
+            else:
+                msg += (
+                    "Vaznli T-ball • kamroq yechilgan band ko‘proq ulush beradi."
+                    if mode == "V"
+                    else "Rasch 1PL • teng to‘g‘ri javoblar soni teng ball beradi. Shkala 50 + 12.5·θ, 0–75."
+                )
+                msg += "\n30 kishidan kam yoki ma’lumot yetarli bo‘lmasa, teng qiyinlik taxmini ishlatiladi."
+            keys.append([button(
+                ("✓ " if mode == "M" else "") + "BMBA Rasch (sinov)",
+                f"set:{t}:{mask}:M",
+            )])
             keys.append(
                 [
                     button(("✓ " if mode == m else "") + txt, f"set:{t}:{mask}:{m}")
@@ -528,6 +580,8 @@ def screen(u, data):
         elif not e:
             msg += "Javoblar mavjud. Yangi test yarating."
         elif e["finished"]:
+            if e["mode"] in METHOD_LABELS and count:
+                msg += "\n" + METHOD_LABELS[e["mode"]] + "\n"
             if e["mode"] in ("W", "R") and count:
                 if act == "preview":
                     preview, _ = calculate(c, e)
@@ -569,7 +623,7 @@ def screen(u, data):
                 else "Ochiq. Testni istalgan payt yakunlashingiz mumkin. Shunda javoblar qabuli darhol yopiladi."
             )
             keys.append([button("🏁 Testni yakunlash", f"end:{t}")])
-        keys.append([button("‹ Testlar", "list:0"), button("Yangilash", f"view:{t}")])
+        keys.append([button("‹ Testlar", "list:0"), button("Yangilash", refresh)])
         return msg, InlineKeyboardMarkup(keys)
 
 
