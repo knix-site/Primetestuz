@@ -10,7 +10,7 @@ from reportlab.graphics.barcode import createBarcodeDrawing
 MODES = {
     "V": "Vaznli T-ball (sinov)",
     "F": "Taxminiy • teng qiyinlik",
-    "T": "Rasch 1PL • guruh T-bali",
+    "T": "Rasch 1PL • qotirilgan shkala (0–75)",
     "W": "Murakkablik bo‘yicha vaznli",
     "R": "Rasch 1PL",
 }

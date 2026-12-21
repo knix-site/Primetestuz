@@ -22,6 +22,11 @@ MENU = "🏆 Rasch imtihonlari"
 WAIT = "Javoblar saqlandi. Admin testni yakunlagach, natija va PDF sertifikat bot orqali keladi."
 LOCK = "Imtihon ochilgan. Kalit va test himoyalangan."
 
+# Rasch balining qotirilgan shkalasi: ball = 50 + 12.5 * theta, 0..75 oralig'ida.
+# theta savollarning o'rtacha qiyinligiga (0 logit) nisbatan o'lchanadi. Shuning uchun
+# ball guruhning kuchiga bog'liq emas: kuchli guruh yuqori, kuchsiz guruh past ball oladi.
+SCALE_CENTER, SCALE_UNIT, SCALE_MAX = 50.0, 12.5, 75.0
+
 
 def init():
     host.init_db()
@@ -142,7 +147,8 @@ def score_matrix(matrix):
     table = {}
     for k, value in values.items():
         z = (value - mean) / sd
-        score = max(0, 50 + 10 * z) if k else 0
+        # Qotirilgan Rasch shkalasi. z faqat ma'lumot uchun (guruh ichidagi o'rin).
+        score = min(SCALE_MAX, max(0.0, SCALE_CENTER + SCALE_UNIT * value)) if k else 0
         table[k] = dict(
             theta=value,
             mu=mean,
@@ -333,7 +339,7 @@ def label(i):
 def notice(title, r):
     method = {
         "V": "Vaznli T-ball • sinov natijasi",
-        "T": "Rasch • guruh bo‘yicha standartlashtirilgan sinov bali",
+        "T": "Rasch 1PL • qotirilgan shkala (0–75) • sinov bali",
         "F": "Taxminiy ball • guruh bo‘yicha kalibrlash uchun ma’lumot yetarli emas",
     }.get(r.get("method"), "Sinov bali")
     revision = (
@@ -499,7 +505,7 @@ def screen(u, data):
             msg += (
                 "Vaznli T-ball • kamroq yechilgan band ko‘proq ulush beradi."
                 if mode == "V"
-                else "Rasch 1PL • teng to‘g‘ri javoblar soni teng ball beradi."
+                else "Rasch 1PL • teng to‘g‘ri javoblar soni teng ball beradi. Ball guruhga bog‘liq emas: 50 + 12.5·θ, 0–75."
             )
             msg += "\n30 kishidan kam yoki ma’lumot yetarli bo‘lmasa, ikkala usulda ham teng qiyinlik taxmini ishlatiladi."
             keys.append(

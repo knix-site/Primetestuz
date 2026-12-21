@@ -29,8 +29,8 @@ Bu qo‘shimcha knix-site/Primetestuz loyihasining main tarmog‘idan olingan ko
 
 ## Hisoblash
 
-- Vaznli rejim standart tanlov. N kishi topshirgan, k kishi bandni to‘g‘ri topgan bo‘lsa, vazn 1 + (N − k + 0.5)/(N + 1). Barcha 55 vazn yig‘indisi 75 ga moslanadi. To‘g‘ri yechilgan bandlar ballari qo‘shiladi. Vaznlar yaxlitlanmasdan hisoblanadi. Bu mualliflik sinov usuli.
-- Rasch 1PL mavjud estimate_difficulties va _theta_for_raw funksiyalarini ishlatadi. Bir xil testda teng xom natija teng ball beradi. 50 + 12.5 × theta standart shkala, 0–75 oralig‘ida. Barchasi xato bo‘lsa 0, hammasi to‘g‘ri bo‘lsa 75. Bo‘limlar ulushi to‘g‘ri javob soniga mutanosib. Kichik guruhda baho beqaror.
+- Rasch 1PL standart usul. Savol qiyinligi (logit) topshirilgan javoblardan hisoblanadi va o‘rtacha qiyinlik 0 ga qo‘yiladi. Ball guruhga bog‘liq emas: ball = 50 + 12.5 × θ, 0–75 oralig‘ida. Barchasi xato bo‘lsa 0, θ ≥ 2 bo‘lsa 75. Kuchli guruh yuqori, kuchsiz guruh past ball oladi. Bir xil testda teng xom natija teng ball beradi (Rasch 1PL xossasi). Mavjud estimate_difficulties emas, prime_mock.score_matrix (regulyarizatsiyalangan) va theta funksiyalari ishlatiladi. Qiyinlik uchun kamida 30 kishi kerak. Kam bo‘lsa teng qiyinlik taxmini ishlatiladi (belgi F), shkala o‘zgarmaydi. Ball faqat shu testning savollariga nisbatan o‘lchanadi. Turli testlarni solishtirish uchun umumiy savollar (anchor) kerak.
+- Vaznli T-ball ixtiyoriy sinov usuli (belgi V), Rasch emas. N kishi topshirgan, k kishi bandni to‘g‘ri topgan bo‘lsa, vazn 1 + (N − k + 0.5)/(N + 1). To‘g‘ri yechilgan bandlar vaznlari qo‘shiladi va ball guruh ichida 50 + 10 × z ga keltiriladi (o‘rtacha 50, SD 10). Bu mualliflik sinov usuli va nisbiy o‘rinni ko‘rsatadi.
 - A+ 70 dan, A 65 dan, B+ 60 dan, B 55 dan, C+ 50 dan, C 46 dan boshlanadi. Pastroq natijaga ham PDF beriladi. Teng ballarga teng o‘rin. Foiz koeffitsiyenti p = min(ball / 65, 1). 46 dan boshlab DTM ustunlari 11 + 93p va 11 + 63p, undan pastda 0. Bular namuna asosidagi taxminlar. UZBMB rasmiy bahosi emas. Eski Excel va kalibrlash menyusi o‘z shkalasini ishlatadi. Imtihon uchun /mock hisobotidan foydalaning.
 
 ## Mahalliy tekshiruv
