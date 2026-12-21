@@ -25,6 +25,7 @@ LOCK = "Imtihon ochilgan. Kalit va test himoyalangan."
 # Fixed scale for the legacy modes only.
 SCALE_CENTER, SCALE_UNIT, SCALE_MAX = 50.0, 12.5, 75.0
 METHOD_LABELS = {
+    "S": "MOCK • 1 000 ta sun’iy natija bilan taqqoslangan sinov bali",
     "M": "BMBA formulasi • Rasch 1PL • guruh bo‘yicha sinov bali",
     "MN": "Bitta ishtirokchi yoki hammaning to‘g‘ri javoblari soni teng. T-ball va daraja hisoblanmadi.",
     "MX": "Savol qiyinligini hisoblashda barqaror yechim topilmadi. T-ball va daraja hisoblanmadi.",
@@ -70,7 +71,7 @@ def expired(e):
 
 
 def start(c, t, u, geo, mode):
-    if mode not in ("W", "R", "T", "V", "M") or not 0 <= geo < 2**45:
+    if mode not in ("W", "R", "T", "V", "M", "S") or not 0 <= geo < 2**45:
         raise ValueError("Tanlov xato.")
     if (
         exam(c, t)
@@ -79,7 +80,7 @@ def start(c, t, u, geo, mode):
         raise ValueError("Faqat yangi, javob kelmagan testni ochish mumkin.")
     c.execute(
         "INSERT INTO pm_exam VALUES (?,?,?,?,?,NULL,NULL)",
-        (t, u, int(time.time()), geo, mode if mode in ("M", "V") else "T"),
+        (t, u, int(time.time()), geo, mode if mode in ("M", "V", "S") else "T"),
     )
 
 
@@ -112,8 +113,8 @@ def score_matrix(matrix, mode="T"):
     totals = [sum(row) for row in matrix]
     if not totals:
         return [0.0] * width, {}
-    if mode == "M":
-        return _bmba_scores(matrix, totals)
+    if mode in ("M", "S"):
+        return _bmba_scores(matrix, totals, reference=(mode == "S"))
     # A local guardrail for practice groups, not an agency threshold.
     eligible = (
         n >= 30 and len(set(totals)) >= 3 and sum(0 < k < width for k in totals) >= 10
@@ -189,7 +190,7 @@ def _solve_information(matrix, rhs):
     return rhs
 
 
-def _bmba_scores(matrix, totals):
+def _bmba_scores(matrix, totals, *, reference=False):
     """Fit the same regularized Rasch model at every group size."""
     from collections import Counter
     from math import exp
@@ -226,7 +227,10 @@ def _bmba_scores(matrix, totals):
         largest = max(map(abs, delta))
         if largest < 1e-6:
             table = {k: dict(n=n, theta=value) for k, value in ability.items()}
-            standardize_rasch(table, totals)
+            if reference:
+                _standardize_mock(table, bs)
+            else:
+                standardize_rasch(table, totals)
             return bs, table
         scale = min(1.0, 1.0 / largest)
         updated = [b + scale * step for b, step in zip(bs, delta)]
@@ -239,6 +243,42 @@ def _bmba_scores(matrix, totals):
                 z=None, t_score=None, score=None, method="MX")
         for k in counts
     }
+
+
+def _mock_reference():
+    """Deterministic raw totals, never user records or submitted answers."""
+    from math import exp
+    from statistics import NormalDist
+
+    # Theil-Sen fit on 16 raw-total / score pairs from mock exams.
+    # The fitted range is 13..29 correct out of 55. No agency parameters.
+    dist = NormalDist(-0.5237748324828729, 0.8120908072578256)
+    for i in range(1000):
+        ability = dist.inv_cdf((i + 0.5) / 1000)
+        yield max(1, min(54, round(55 / (1 + exp(-ability)))))
+
+
+def _standardize_mock(table, bs):
+    """Score only real students against a separate virtual comparison group."""
+    from statistics import fmean, pstdev
+
+    if len(bs) != 55:
+        raise ValueError("MOCK taqqoslash uchun 55 ta javob kerak.")
+    reference = tuple(_mock_reference())
+    # Use the same item parameters as for real students. The reference never
+    # enters item calibration, participant counts, ranks or delivery queues.
+    lookup = {raw: theta(raw, bs) for raw in sorted(set(reference))}
+    abilities = [lookup[k] for k in reference]
+    mu = fmean(abilities)
+    sigma = pstdev(abilities, mu)
+    for raw, row in table.items():
+        z = (row["theta"] - mu) / sigma
+        t_score = 50 + 10 * z
+        row.update(
+            method="S", reference_id="mock16-v1", reference_n=len(reference),
+            mu=mu, sigma=sigma, z=z, t_score=t_score, calibrated=True,
+            score=round(min(100.0, max(0.0, t_score)), 2) if raw else 0.0,
+        )
 
 
 def standardize_rasch(table, totals):
@@ -397,7 +437,7 @@ def finish(c, t, u):
 
 def publish(c, t, u, e, revision=False):
     rows, stats = calculate(c, e)
-    mode = rows[0]["method"] if rows else ("M" if e["mode"] == "M" else "F")
+    mode = rows[0]["method"] if rows else (e["mode"] if e["mode"] in ("M", "S") else "F")
     if revision:
         for row in rows:
             row["revision"] = True
@@ -622,10 +662,19 @@ def screen(u, data):
         refresh = f"view:{t}"
         if not e and not count:
             mask = int(args[0]) if args else 0
-            mode = args[1] if len(args) > 1 and args[1] in ("M", "V") else "T"
+            mode = args[1] if len(args) > 1 and args[1] in ("M", "V", "S") else "T"
             refresh = f"set:{t}:{mask}:{mode}"
             msg += "\nGeometriya savollarini belgilang. Qolganlari algebra. 36–45 da ikkala qism birga tanlanadi.\n"
-            if mode == "M":
+            if mode == "S":
+                msg += (
+                    "MOCK • taqqoslash (0–100 ball)\n"
+                    "Savollar qiyinligi faqat testni topshirganlar javobidan hisoblanadi. "
+                    "Ball uchun 1 000 ta sun’iy natija ishlatiladi. Reytingga faqat "
+                    "haqiqiy qatnashchilar kiradi. Bu rasmiy BMBA natijasi emas. "
+                    "Namunalarda 13–29 ta to‘g‘ri javob bor. Boshqa natijalar shu oraliqdan "
+                    "tashqarida hisoblanadi."
+                )
+            elif mode == "M":
                 msg += (
                     "BMBA formulasi (sinov) • Rasch 1PL\n"
                     "Ball = 50 + 10 × Z. Qobiliyat shu test guruhi bo‘yicha standartlashtiriladi. "
@@ -644,6 +693,10 @@ def screen(u, data):
             keys.append([button(
                 ("✓ " if mode == "M" else "") + "BMBA Rasch (sinov)",
                 f"set:{t}:{mask}:M",
+            )])
+            keys.append([button(
+                ("✓ " if mode == "S" else "") + "MOCK • taqqoslash",
+                f"set:{t}:{mask}:S",
             )])
             keys.append(
                 [
@@ -701,7 +754,7 @@ def screen(u, data):
             keys.append([button("Xatolarni qayta yuborish", f"retry:{t}")])
         else:
             deadline = datetime.fromtimestamp(e["started"] + 10800, TZ)
-            hint = "" if e["mode"] == "M" else " • kichik guruhda taxminiy"
+            hint = "" if e["mode"] in ("M", "S") else " • kichik guruhda taxminiy"
             msg += f"\n{pdf.MODES[e['mode']]}{hint}\nMuddat: {deadline:%d.%m.%Y %H:%M:%S} (Toshkent)\n"
             msg += (
                 "Javoblar qabuli tugadi."
