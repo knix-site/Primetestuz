@@ -25,6 +25,9 @@ LOCK = "Imtihon ochilgan. Kalit va test himoyalangan."
 # Fixed scale for the legacy modes only.
 SCALE_CENTER, SCALE_UNIT, SCALE_MAX = 50.0, 12.5, 75.0
 METHOD_LABELS = {
+    "A": "Admin rasch • savol qiyinligi bo‘yicha vaznli sinov bali",
+    "AN": "Admin rasch • bitta ishtirokchi yoki teng vaznli natijalar. Ball va daraja hisoblanmadi.",
+    "AX": "Admin rasch • savol qiyinligi aniqlanmadi. Ball va daraja hisoblanmadi.",
     "S": "MOCK • 1 000 ta sun’iy natija bilan taqqoslangan sinov bali",
     "M": "BMBA formulasi • Rasch 1PL • guruh bo‘yicha sinov bali",
     "MN": "Bitta ishtirokchi yoki hammaning to‘g‘ri javoblari soni teng. T-ball va daraja hisoblanmadi.",
@@ -71,7 +74,7 @@ def expired(e):
 
 
 def start(c, t, u, geo, mode):
-    if mode not in ("W", "R", "T", "V", "M", "S") or not 0 <= geo < 2**45:
+    if mode not in ("W", "R", "T", "V", "M", "S", "A") or not 0 <= geo < 2**45:
         raise ValueError("Tanlov xato.")
     if (
         exam(c, t)
@@ -80,7 +83,7 @@ def start(c, t, u, geo, mode):
         raise ValueError("Faqat yangi, javob kelmagan testni ochish mumkin.")
     c.execute(
         "INSERT INTO pm_exam VALUES (?,?,?,?,?,NULL,NULL)",
-        (t, u, int(time.time()), geo, mode if mode in ("M", "V", "S") else "T"),
+        (t, u, int(time.time()), geo, mode if mode in ("M", "V", "S", "A") else "T"),
     )
 
 
@@ -107,6 +110,8 @@ def score_matrix(matrix, mode="T"):
     from math import exp
     from statistics import fmean, stdev
 
+    if mode == "A":
+        raise ValueError("Admin rasch uchun har bir javob alohida hisoblanadi.")
     n, width = len(matrix), len(rt.ITEMS)
     if any(len(row) != width or any(x not in (0, 1) for x in row) for row in matrix):
         raise ValueError("55 ta bandning to‘liq javoblari kerak.")
@@ -325,6 +330,46 @@ def theta(raw, bs):
     return (lo + hi) / 2
 
 
+def admin_rasch(matrix):
+    """One real sitting. Return item parameters, weights and scores in submission order."""
+    from math import exp, fsum, isfinite
+    from statistics import fmean, pstdev
+
+    n = len(matrix)
+    width = len(rt.ITEMS)
+    if any(len(row) != width or any(k not in (0, 1) for k in row) for row in matrix):
+        raise ValueError("55 ta bandning to‘liq javoblari kerak.")
+
+    def unavailable(method, bs=None, weights=None):
+        rows = [dict(method=method, n=n, calibrated=False, score=None,
+                     t_score=None, mu=None, sigma=None, z=None) for _ in matrix]
+        return bs or [None] * width, weights or [None] * width, rows
+
+    if n < 2:
+        return unavailable("AN")
+    # Use only the fitted item difficulties. The raw-count score lookup
+    # cannot represent different response patterns at the same raw total.
+    bs, _ = score_matrix(matrix, "M")
+    if any(b is None or not isfinite(b) for b in bs):
+        return unavailable("AX")
+    # Local weighting rule: 1 plus probability of an error at theta = 0.
+    # This keeps weights bounded and increasing with difficulty.
+    weights = [1 + 1 / (1 + exp(-b)) for b in bs]
+    points = [fsum(w for w, ok in zip(weights, row) if ok) for row in matrix]
+    mu = fmean(points)
+    sigma = pstdev(points, mu)
+    if sigma <= 1e-8:
+        return unavailable("AN", bs, weights)
+    rows = []
+    for value in points:
+        z = (value - mu) / sigma
+        t_score = 50 + 10 * z
+        rows.append(dict(method="A", n=n, calibrated=True, weighted_sum=value,
+                         mu=mu, sigma=sigma, z=z, t_score=t_score,
+                         score=round(max(0.0, min(100.0, t_score)), 2) if value else 0.0))
+    return bs, weights, rows
+
+
 def calculate(c, e):
     t = e["tid"]
     subs = list(
@@ -345,8 +390,14 @@ def calculate(c, e):
     n = len(subs)
     if not n:
         return [], []
+    admin_mode = e["mode"] == "A"
+    if admin_mode and any(v.keys() != set(rt.ITEMS) for v in answers.values()):
+        raise ValueError("Admin rasch uchun saqlangan javoblar to‘liq emas.")
     matrix = [[v[i][1] for i in rt.ITEMS] for v in answers.values()]
-    bs, table = score_matrix(matrix, e["mode"])
+    if admin_mode:
+        bs, weights, by_person = admin_rasch(matrix)
+    else:
+        bs, table = score_matrix(matrix, e["mode"])
     stats = []
     for j, i in enumerate(rt.ITEMS):
         k = sum(row[j] for row in matrix)
@@ -360,6 +411,9 @@ def calculate(c, e):
                 geo=bool(e["geo"] & (1 << (int(i.rstrip("ab")) - 1))),
             )
         )
+    if admin_mode:
+        for item, weight in zip(stats, weights):
+            item["w"] = weight
     # Optional weighted practice mode. This is not the Rasch likelihood.
     from statistics import fmean, stdev
 
@@ -374,8 +428,10 @@ def calculate(c, e):
     for idx, (s, bits) in enumerate(zip(subs, matrix)):
         r = dict(s)
         raw = sum(bits)
-        r.update(table[raw])
+        r.update(by_person[idx] if admin_mode else table[raw])
         earned = bits
+        if admin_mode and r["score"] is not None:
+            earned = [v * w for v, w in zip(bits, weights)]
         if weighted:
             z = (points[idx] - center) / spread
             r.update(
@@ -437,7 +493,7 @@ def finish(c, t, u):
 
 def publish(c, t, u, e, revision=False):
     rows, stats = calculate(c, e)
-    mode = rows[0]["method"] if rows else (e["mode"] if e["mode"] in ("M", "S") else "F")
+    mode = rows[0]["method"] if rows else (e["mode"] if e["mode"] in ("M", "S", "A") else "F")
     if revision:
         for row in rows:
             row["revision"] = True
@@ -504,6 +560,10 @@ def notice(title, r):
         else ""
     )
     tag = "" if r.get("method") in METHOD_LABELS else " • T-2"
+    if r.get("method") == "A":
+        tag = f" • {r['n']} ishtirokchi"
+        if r["n"] < 30:
+            tag += "\nKichik guruh natijasi guruh tarkibiga juda bog‘liq."
     result = (
         f"• To‘g‘ri javoblar: {r['raw']} / 55 ({r['pct']:.2f}%)\n"
         if r["score"] is None else
@@ -642,6 +702,16 @@ def screen(u, data):
         e = exam(c, t)
         if e and e["owner"] != u:
             raise ValueError("Bu imtihonni boshqa admin ochgan.")
+        if act == "weights":
+            if not host.is_admin(u) or not e or not e["finished"] or e["mode"] not in ("A", "AN"):
+                raise ValueError("Faqat yakunlangan Admin rasch testi uchun.")
+            stats = json.loads(e["stats"])
+            if not stats or any(x.get("w") is None for x in stats):
+                raise ValueError("Savol vaznlarini aniqlashga ma’lumot yetmadi.")
+            lines = [f"{title} • Admin rasch", "Savol · to‘g‘ri javoblar soni · vazn"]
+            for x in sorted(stats, key=lambda x: -x["w"]):
+                lines.append(f"{label(x['item'])} · {x['correct']} ta · {x['w']:.4f}")
+            return "\n".join(lines), InlineKeyboardMarkup([[button("‹ Testga qaytish", f"view:{t}")]])
         if act == "open":
             start(c, t, u, int(args[0]), args[1])
         elif act == "end":
@@ -662,10 +732,19 @@ def screen(u, data):
         refresh = f"view:{t}"
         if not e and not count:
             mask = int(args[0]) if args else 0
-            mode = args[1] if len(args) > 1 and args[1] in ("M", "V", "S") else "T"
+            mode = args[1] if len(args) > 1 and args[1] in ("M", "V", "S", "A") else "T"
             refresh = f"set:{t}:{mask}:{mode}"
             msg += "\nGeometriya savollarini belgilang. Qolganlari algebra. 36–45 da ikkala qism birga tanlanadi.\n"
-            if mode == "S":
+            if mode == "A":
+                msg += (
+                    "Admin rasch • faqat shu test javoblari.\n"
+                    "Qiyin savolning vazni yuqori. Teng to‘g‘ri javoblar soniga turli ball chiqishi mumkin. "
+                    "Vaznli yig‘indi guruh bo‘yicha T-ballga aylantiriladi (0–100). "
+                    "Kichik guruhda ball keskin o‘zgarishi mumkin. Bitta ishtirokchi yoki "
+                    "teng vaznli yig‘indilarda faqat javoblar soni va foizi beriladi. "
+                    "Bu PRIME sinov usuli, rasmiy BMBA bahosi emas."
+                )
+            elif mode == "S":
                 msg += (
                     "MOCK • taqqoslash (0–100 ball)\n"
                     "Savollar qiyinligi faqat testni topshirganlar javobidan hisoblanadi. "
@@ -704,6 +783,10 @@ def screen(u, data):
                     for m, txt in [("T", "Rasch 1PL"), ("V", "Vaznli T-ball")]
                 ]
             )
+            keys.append([button(
+                ("✓ " if mode == "A" else "") + "Admin rasch",
+                f"set:{t}:{mask}:A",
+            )])
             for i in range(0, 45, 5):
                 keys.append(
                     [
@@ -718,6 +801,8 @@ def screen(u, data):
         elif not e:
             msg += "Javoblar mavjud. Yangi test yarating."
         elif e["finished"]:
+            if e["mode"] in ("A", "AN") and count > 1:
+                keys.append([button("Savol vaznlarini ko‘rish", f"weights:{t}")])
             if e["mode"] in METHOD_LABELS and count:
                 msg += "\n" + METHOD_LABELS[e["mode"]] + "\n"
             if e["mode"] in ("W", "R") and count:
@@ -754,7 +839,7 @@ def screen(u, data):
             keys.append([button("Xatolarni qayta yuborish", f"retry:{t}")])
         else:
             deadline = datetime.fromtimestamp(e["started"] + 10800, TZ)
-            hint = "" if e["mode"] in ("M", "S") else " • kichik guruhda taxminiy"
+            hint = "" if e["mode"] in ("M", "S", "A") else " • kichik guruhda taxminiy"
             msg += f"\n{pdf.MODES[e['mode']]}{hint}\nMuddat: {deadline:%d.%m.%Y %H:%M:%S} (Toshkent)\n"
             msg += (
                 "Javoblar qabuli tugadi."
